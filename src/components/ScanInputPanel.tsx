@@ -1,7 +1,7 @@
 'use client';
 
 import { Code2, Globe, Sparkles, X } from 'lucide-react';
-import type { KeyboardEvent, RefObject } from 'react';
+import { useRef, type KeyboardEvent, type RefObject } from 'react';
 
 import type { AuditMode, AuditPreset } from '@/lib/types/audit';
 
@@ -44,6 +44,10 @@ export function ScanInputPanel({
   onSelectPreset,
   htmlTextareaRef,
 }: ScanInputPanelProps) {
+  const urlTabRef = useRef<HTMLButtonElement | null>(null);
+  const htmlTabRef = useRef<HTMLButtonElement | null>(null);
+  const urlInputRef = useRef<HTMLInputElement | null>(null);
+
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (
       event.key === 'ArrowRight' ||
@@ -52,15 +56,17 @@ export function ScanInputPanel({
       event.key === 'End'
     ) {
       event.preventDefault();
-      if (event.key === 'Home') {
-        onModeChange('url');
-        return;
-      }
-      if (event.key === 'End') {
-        onModeChange('html');
-        return;
-      }
-      onModeChange(mode === 'url' ? 'html' : 'url');
+      const nextMode: AuditMode =
+        event.key === 'Home'
+          ? 'url'
+          : event.key === 'End'
+            ? 'html'
+            : mode === 'url'
+              ? 'html'
+              : 'url';
+      onModeChange(nextMode);
+      const nextTab = nextMode === 'url' ? urlTabRef.current : htmlTabRef.current;
+      nextTab?.focus();
     }
   };
 
@@ -91,6 +97,7 @@ export function ScanInputPanel({
         className="mb-4 inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] p-1"
       >
         <button
+          ref={urlTabRef}
           id="tab-url"
           role="tab"
           type="button"
@@ -110,6 +117,7 @@ export function ScanInputPanel({
         </button>
 
         <button
+          ref={htmlTabRef}
           id="tab-html"
           role="tab"
           type="button"
@@ -154,6 +162,7 @@ export function ScanInputPanel({
             <div className="flex flex-col gap-3 sm:flex-row">
               <div className="relative flex-1 min-w-0">
                 <input
+                  ref={urlInputRef}
                   id="audit-url-input"
                   type="url"
                   value={urlInput}
@@ -168,7 +177,10 @@ export function ScanInputPanel({
                 {urlInput.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => onUrlInputChange('')}
+                    onClick={() => {
+                      onUrlInputChange('');
+                      urlInputRef.current?.focus();
+                    }}
                     aria-label="Clear URL input"
                     className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-link)]"
                   >

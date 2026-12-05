@@ -10,7 +10,7 @@ import {
   Search,
   XCircle,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type {
   AuditCategoryId,
@@ -86,6 +86,15 @@ export function PillarFindingsList({
     getInitialExpandedId(result)
   );
   const [copiedCheckId, setCopiedCheckId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const allChecks = useMemo(() => {
     const checks = Object.values(result.categories).flatMap((c) => c.checks);
@@ -151,7 +160,10 @@ export function PillarFindingsList({
       await navigator.clipboard.writeText(text);
       setCopiedCheckId(check.id);
       onAnnounce(`Copied evidence for ${check.title}.`);
-      window.setTimeout(() => setCopiedCheckId(null), 2000);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopiedCheckId(null), 2000);
     } catch {
       onAnnounce('Clipboard unavailable.');
     }

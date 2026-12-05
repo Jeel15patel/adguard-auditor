@@ -132,4 +132,30 @@ describe('POST /api/audit', () => {
       expect(json.error.code).toBe('SSRF_BLOCKED');
     }
   });
+
+  it('rejects oversized JSON bodies with 413 PAYLOAD_TOO_LARGE before full buffering', async () => {
+    const POST = createAuditPostHandler();
+    const oversizedBody = JSON.stringify({
+      mode: 'html',
+      html: 'a'.repeat(2_400_000),
+    });
+
+    const res = await POST(
+      new Request('http://localhost/api/audit', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(Buffer.byteLength(oversizedBody, 'utf8')),
+        },
+        body: oversizedBody,
+      })
+    );
+
+    expect(res.status).toBe(413);
+    const json = (await res.json()) as AuditApiResponse;
+    expect(json.ok).toBe(false);
+    if (!json.ok) {
+      expect(json.error.code).toBe('PAYLOAD_TOO_LARGE');
+    }
+  });
 });

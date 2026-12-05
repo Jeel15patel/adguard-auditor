@@ -86,4 +86,29 @@ describe('extractPixels', () => {
     );
     expect(malformedMeta?.status).toBe('malformed');
   });
+
+  it('ignores extra query parameters like fbclid and ignores dynamic variable fbq calls', () => {
+    const html = `
+      <html>
+        <head>
+          <script>
+            var pixelId = '148290341827364';
+            fbq('init', pixelId);
+          </script>
+        </head>
+        <body>
+          <noscript>
+            <img src="https://www.facebook.com/tr?id=148290341827364&fbclid=IwAR9xyz" />
+          </noscript>
+        </body>
+      </html>
+    `;
+    const result = extractPixels(cheerio.load(html));
+    expect(result.pixels).toHaveLength(1);
+    expect(result.pixels[0]).toMatchObject({
+      vendor: 'meta',
+      id: '148290341827364',
+      status: 'valid',
+    });
+  });
 });

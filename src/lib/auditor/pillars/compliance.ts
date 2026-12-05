@@ -26,7 +26,7 @@ function collectAnchors($: CheerioAPI): AnchorLinkInfo[] {
 
 function extractVisibleText($: CheerioAPI): string {
   const cloned = $.root().clone();
-  cloned.find('script, style, noscript, template').remove();
+  cloned.find('head, script, style, noscript, template').remove();
   return cloned.text().replace(/\s+/g, ' ').trim();
 }
 
@@ -127,7 +127,6 @@ export function evaluateCompliancePillar(
 ): AuditCheck[] {
   const anchors = collectAnchors($);
   const visibleText = extractVisibleText($);
-  const rawHtml = $.html();
 
   // 1. Privacy Policy (24 pts)
   const privacyCheck = evaluateLegalLinkCheck({
@@ -292,16 +291,21 @@ export function evaluateCompliancePillar(
   })();
 
   // 6. Consent Mode v2 & Cookie Disclosure (10 pts)
+  const scriptBundleText = $('script')
+    .map((_idx, el) => `${$(el).attr('src') ?? ''}\n${$(el).html() ?? ''}`)
+    .get()
+    .join('\n');
+
   const consentSignals: string[] = [];
-  if (/gtag\(\s*['"]consent['"]\s*,\s*['"]default['"]/i.test(rawHtml)) {
+  if (/gtag\(\s*['"]consent['"]\s*,\s*['"]default['"]/i.test(scriptBundleText)) {
     consentSignals.push("Google Consent Mode v2 (gtag('consent', 'default')) detected");
   }
-  if (/Shopify\.customerPrivacy/i.test(rawHtml)) {
+  if (/Shopify\.customerPrivacy/i.test(scriptBundleText)) {
     consentSignals.push('Shopify Customer Privacy API detected');
   }
   if (
     /(?:onetrust|optanon|cookiebot|cookieyes|termly|iubenda|pandectes|complianz)/i.test(
-      rawHtml
+      scriptBundleText
     )
   ) {
     consentSignals.push('Consent Management Platform (CMP) script detected');

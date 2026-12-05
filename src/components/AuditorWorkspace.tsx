@@ -8,7 +8,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import { useCallback, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import { HistoryDrawer } from '@/components/HistoryDrawer';
 import { PillarFindingsList } from '@/components/PillarFindingsList';
@@ -123,11 +123,20 @@ export function AuditorWorkspace() {
   const htmlTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const recentBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  const history = (() => {
-    // Re-read storage when hydrated or after history mutations
+  const history = useMemo(() => {
     void historyVersion;
     return isHydrated ? loadAuditHistory() : EMPTY_HISTORY;
-  })();
+  }, [isHydrated, historyVersion]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const handleCloseDrawer = useCallback(() => {
+    setDrawerOpen(false);
+  }, []);
 
   const executeAudit = useCallback(async (payload: AuditRequest) => {
     abortRef.current?.abort();
@@ -148,7 +157,15 @@ export function AuditorWorkspace() {
         signal: controller.signal,
       });
 
+      if (abortRef.current !== controller) {
+        return;
+      }
+
       const body = (await response.json()) as AuditApiResponse;
+      if (abortRef.current !== controller) {
+        return;
+      }
+
       if (!response.ok || !body.ok) {
         const message = !body.ok
           ? body.error.message
@@ -166,6 +183,9 @@ export function AuditorWorkspace() {
         `Audit complete: score ${body.data.overallScore} out of 100, grade ${body.data.grade}, ${body.data.pixels.length} tracking signals detected.`
       );
     } catch (err) {
+      if (abortRef.current !== controller) {
+        return;
+      }
       if (err instanceof Error && err.name === 'AbortError') {
         setAnnouncement('Audit cancelled.');
         return;
@@ -175,7 +195,9 @@ export function AuditorWorkspace() {
       setRequestError(message);
       setAnnouncement(message);
     } finally {
-      setIsLoading(false);
+      if (abortRef.current === controller) {
+        setIsLoading(false);
+      }
     }
   }, []);
 
@@ -475,7 +497,7 @@ export function AuditorWorkspace() {
       <HistoryDrawer
         isOpen={drawerOpen}
         history={history}
-        onClose={() => setDrawerOpen(false)}
+        onClose={handleCloseDrawer}
         onSelectEntry={(entry) => {
           setRequestError(null);
           setActiveResult(entry);

@@ -15,7 +15,6 @@ export const MAX_REDIRECT_HOPS = 5;
 export const DEFAULT_FETCH_TIMEOUT_MS = 8_000;
 
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
-const ALLOWED_PORTS = new Set(['', '80', '443']);
 const ALLOWED_MIME_TYPES = new Set(['text/html', 'application/xhtml+xml']);
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 
@@ -57,8 +56,7 @@ export interface SafeFetchDeps {
 
 interface ResolvedTarget {
   url: URL;
-  pinnedIp: string;
-  family: 4 | 6;
+  records: LookupAddress[];
   hostnameIsIpLiteral: boolean;
 }
 
@@ -67,9 +65,9 @@ function defaultLookupAll(hostname: string): Promise<LookupAddress[]> {
 }
 
 function makePinnedLookup(
-  pinnedIp: string,
-  family: 4 | 6
+  records: LookupAddress[]
 ): NonNullable<RequestOptions['lookup']> {
+  const primary = records[0]!;
   return (
     _hostname: string,
     options: LookupOptions,
@@ -80,11 +78,18 @@ function makePinnedLookup(
     ) => void
   ) => {
     if (options.all) {
-      callback(null, [{ address: pinnedIp, family }]);
+      callback(null, records);
       return;
     }
-    callback(null, pinnedIp, family);
+    callback(null, primary.address, primary.family);
   };
+}
+
+function isAllowedPortForProtocol(protocol: string, port: string): boolean {
+  if (port === '') return true;
+  if (protocol === 'http:') return port === '80';
+  if (protocol === 'https:') return port === '443';
+  return false;
 }
 
 function parseAndValidateUrl(rawUrl: string): URL {
@@ -115,10 +120,10 @@ function parseAndValidateUrl(rawUrl: string): URL {
     });
   }
 
-  if (!ALLOWED_PORTS.has(parsed.port)) {
+  if (!isAllowedPortForProtocol(parsed.protocol, parsed.port)) {
     throw new SafeFetchError({
       code: 'SSRF_BLOCKED',
-      message: 'Non-standard ports are blocked. Only standard HTTP (80) and HTTPS (443) ports are allowed.',
+      message: 'Non-standard ports are blocked. Only default HTTP (80) and HTTPS (443) ports are allowed.',
       httpStatus: 403,
     });
   }
@@ -151,8 +156,7 @@ async function resolveAndValidateTarget(
     }
     return {
       url,
-      pinnedIp: unbracketed,
-      family: ipVersion,
+      records: [{ address: unbracketed, family: ipVersion }],
       hostnameIsIpLiteral: true,
     };
   }
@@ -189,8 +193,10 @@ async function resolveAndValidateTarget(
     }
   }
 
-  const primary = records[0];
-  if (!primary || (primary.family !== 4 && primary.family !== 6)) {
+  const validRecords = records.filter(
+    (record) => record.family === 4 || record.family === 6
+  );
+  if (validRecords.length === 0) {
     throw new SafeFetchError({
       code: 'NETWORK_ERROR',
       message: `Unable to determine valid IP family for "${url.hostname}".`,
@@ -200,8 +206,7 @@ async function resolveAndValidateTarget(
 
   return {
     url,
-    pinnedIp: primary.address,
-    family: primary.family,
+    records: validRecords,
     hostnameIsIpLiteral: false,
   };
 }
@@ -218,25 +223,25 @@ function extractMimeType(rawContentType: string | string[] | undefined): string 
 
 function createDecompressStream(
   contentEncoding: string | string[] | undefined
-): Transform | null {
+): { stream: Transform | null; unsupported: boolean } {
   const raw = Array.isArray(contentEncoding)
     ? contentEncoding[0]
     : contentEncoding;
   const encoding = raw?.trim().toLowerCase() ?? '';
 
   if (encoding === '' || encoding === 'identity') {
-    return null;
+    return { stream: null, unsupported: false };
   }
   if (encoding === 'gzip' || encoding === 'x-gzip') {
-    return zlib.createGunzip();
+    return { stream: zlib.createGunzip(), unsupported: false };
   }
   if (encoding === 'deflate') {
-    return zlib.createInflate();
+    return { stream: zlib.createInflate(), unsupported: false };
   }
   if (encoding === 'br') {
-    return zlib.createBrotliDecompress();
+    return { stream: zlib.createBrotliDecompress(), unsupported: false };
   }
-  return null;
+  return { stream: null, unsupported: true };
 }
 
 function readBoundedHtmlStream(
@@ -245,11 +250,25 @@ function readBoundedHtmlStream(
   signal: AbortSignal
 ): Promise<{ html: string; htmlBytes: number }> {
   return new Promise((resolve, reject) => {
+    const encoding = createDecompressStream(res.headers['content-encoding']);
+    if (encoding.unsupported) {
+      res.destroy();
+      reject(
+        new SafeFetchError({
+          code: 'UNSUPPORTED_CONTENT_TYPE',
+          message: 'Unsupported Content-Encoding returned by target server.',
+          httpStatus: 422,
+        })
+      );
+      return;
+    }
+
     let settled = false;
+    let resEnded = false;
     let wireBytes = 0;
     let decodedBytes = 0;
     const chunks: Buffer[] = [];
-    const decompressor = createDecompressStream(res.headers['content-encoding']);
+    const decompressor = encoding.stream;
 
     const fail = (err: SafeFetchError) => {
       if (settled) return;
@@ -280,6 +299,7 @@ function readBoundedHtmlStream(
     };
 
     const pushDecodedChunk = (chunk: Buffer) => {
+      if (settled) return;
       decodedBytes += chunk.byteLength;
       if (decodedBytes > maxBodyBytes) {
         cleanup();
@@ -350,6 +370,7 @@ function readBoundedHtmlStream(
     }
 
     res.on('end', () => {
+      resEnded = true;
       if (decompressor) {
         decompressor.end();
         return;
@@ -373,6 +394,19 @@ function readBoundedHtmlStream(
           httpStatus: 502,
         })
       );
+    });
+
+    res.on('close', () => {
+      if (!settled && !resEnded && !res.complete) {
+        cleanup();
+        fail(
+          new SafeFetchError({
+            code: 'NETWORK_ERROR',
+            message: 'Target server closed the connection before completing response.',
+            httpStatus: 502,
+          })
+        );
+      }
     });
   });
 }
@@ -404,7 +438,7 @@ function executeSingleRequest(
 
     const options: RequestOptions & { servername?: string } = {
       method: 'GET',
-      lookup: makePinnedLookup(target.pinnedIp, target.family),
+      lookup: makePinnedLookup(target.records),
       headers: {
         Host: target.url.host,
         'User-Agent':

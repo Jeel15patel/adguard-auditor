@@ -5,7 +5,7 @@ import type { AuditCheck } from '@/lib/types/audit';
 
 export function evaluateSeoPillar($: CheerioAPI): AuditCheck[] {
   // 1. Mobile Viewport Meta (20 pts)
-  const viewportEl = $('meta[name="viewport"]').first();
+  const viewportEl = $('meta[name="viewport" i]').first();
   const viewportContent = (viewportEl.attr('content') ?? '').trim();
   const viewportCheck = (() => {
     if (!viewportContent) {
@@ -25,7 +25,7 @@ export function evaluateSeoPillar($: CheerioAPI): AuditCheck[] {
     const hasDeviceWidth = /width\s*=\s*device-width/i.test(viewportContent);
     const locksZoom =
       /user-scalable\s*=\s*(?:no|0)/i.test(viewportContent) ||
-      /maximum-scale\s*=\s*1(?:\.0+)?(?:\D|$)/i.test(viewportContent);
+      /maximum-scale\s*=\s*1(?:\.0+)?(?![.\d])/i.test(viewportContent);
 
     if (hasDeviceWidth && !locksZoom) {
       return createAuditCheck({
@@ -98,7 +98,7 @@ export function evaluateSeoPillar($: CheerioAPI): AuditCheck[] {
 
   // 3. Meta Description (14 pts)
   const metaDescription = (
-    $('meta[name="description"]').first().attr('content') ?? ''
+    $('meta[name="description" i]').first().attr('content') ?? ''
   )
     .replace(/\s+/g, ' ')
     .trim();
@@ -192,7 +192,7 @@ export function evaluateSeoPillar($: CheerioAPI): AuditCheck[] {
 
   // 5. Canonical URL (12 pts)
   const canonicalHref = (
-    $('link[rel="canonical"]').first().attr('href') ?? ''
+    $('link[rel="canonical" i]').first().attr('href') ?? ''
   ).trim();
   const canonicalCheck = (() => {
     if (!canonicalHref) {
@@ -235,11 +235,11 @@ export function evaluateSeoPillar($: CheerioAPI): AuditCheck[] {
   })();
 
   // 6. OpenGraph Tags (14 pts)
-  const ogTitle = ($('meta[property="og:title"]').attr('content') ?? '').trim();
+  const ogTitle = ($('meta[property="og:title" i]').attr('content') ?? '').trim();
   const ogDesc = (
-    $('meta[property="og:description"]').attr('content') ?? ''
+    $('meta[property="og:description" i]').attr('content') ?? ''
   ).trim();
-  const ogImage = ($('meta[property="og:image"]').attr('content') ?? '').trim();
+  const ogImage = ($('meta[property="og:image" i]').attr('content') ?? '').trim();
   const hasValidOgImage =
     ogImage !== '' && (/^https?:\/\//i.test(ogImage) || ogImage.startsWith('/'));
 
@@ -295,7 +295,7 @@ export function evaluateSeoPillar($: CheerioAPI): AuditCheck[] {
   })();
 
   // 7. Indexability (10 pts)
-  const robotsDirectives = $('meta[name="robots"], meta[name="googlebot"]')
+  const robotsDirectives = $('meta[name="robots" i], meta[name="googlebot" i]')
     .map((_idx, el) => ($(el).attr('content') ?? '').toLowerCase())
     .get()
     .join(', ');

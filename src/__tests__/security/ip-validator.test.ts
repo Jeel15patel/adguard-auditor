@@ -40,6 +40,11 @@ describe('ip-validator', () => {
       'ff02::1',
       '2002:7f00:0001::',
       '2001:db8::1',
+      '2001:2::1',
+      '64:ff9b:1::1',
+      '::127.0.0.1',
+      '::169.254.169.254',
+      '::ffff:0:127.0.0.1',
       '::ffff:127.0.0.1',
       '::ffff:169.254.169.254',
       '::ffff:7f00:1',
@@ -77,6 +82,8 @@ describe('ip-validator', () => {
     expect(isBlockedHostname('printer.local')).toBe(true);
     expect(isBlockedHostname('db.internal')).toBe(true);
     expect(isBlockedHostname('metadata.google.internal')).toBe(true);
+    expect(isBlockedHostname('redis')).toBe(true);
+    expect(isBlockedHostname('metadata')).toBe(true);
     expect(isBlockedHostname('127.0.0.1')).toBe(true);
     expect(isBlockedHostname('shop.example.com')).toBe(false);
   });

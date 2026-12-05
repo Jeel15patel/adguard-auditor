@@ -265,9 +265,10 @@ export function evaluateTrackingPillar(
   })();
 
   // 5. Legacy Universal Analytics Removal (10 pts)
-  const hasModernTag = nonShopifyPixels.some((p) => p.vendor !== 'ua');
+  const hasModernTag =
+    nonShopifyPixels.some((p) => p.vendor !== 'ua') || hasShopifyWebPixel;
   const legacyUaCheck = (() => {
-    if (nonShopifyPixels.length === 0) {
+    if (nonShopifyPixels.length === 0 && !hasShopifyWebPixel) {
       return createAuditCheck({
         id: 'tracking.no_legacy_ua',
         category: 'tracking',

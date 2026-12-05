@@ -167,7 +167,10 @@ export function ScoreDashboard({
                   className="transition-[stroke-dashoffset] duration-300 ease-out"
                 />
               </svg>
-              <div className="absolute inset-0 flex flex-col items-center justify-center">
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 flex flex-col items-center justify-center"
+              >
                 <span className="font-display text-3xl font-bold leading-none tabular-nums text-[var(--text-primary)]">
                   {result.overallScore}
                 </span>
@@ -333,14 +336,14 @@ export function ScoreDashboard({
                   <span className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-[var(--bg-surface-muted)] text-[var(--text-primary)]">
                     <Icon className="h-4 w-4" aria-hidden="true" />
                   </span>
-                  <div>
-                    <h3 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+                  <span>
+                    <span className="font-display block text-sm font-semibold text-[var(--text-primary)]">
                       {category.label}
-                    </h3>
-                    <p className="text-[11px] text-[var(--text-secondary)]">
+                    </span>
+                    <span className="block text-[11px] text-[var(--text-secondary)]">
                       Weight {Math.round(category.weight * 100)}%
-                    </p>
-                  </div>
+                    </span>
+                  </span>
                 </div>
                 <span className="font-mono-code text-base font-bold tabular-nums text-[var(--text-primary)]">
                   {category.score}
@@ -363,7 +366,7 @@ export function ScoreDashboard({
                     <CheckCircle2 className="h-3 w-3 text-[var(--status-pass-fg)]" aria-hidden="true" />
                     {category.counts.pass} pass · {category.counts.warn} warn · {category.counts.fail} fail
                   </span>
-                  <span className="font-medium text-[var(--accent-link)] opacity-0 transition-opacity group-hover:opacity-100">
+                  <span className="font-medium text-[var(--accent-link)] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
                     {isActive ? 'Clear' : 'Filter'}
                   </span>
                 </div>

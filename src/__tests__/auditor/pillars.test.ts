@@ -70,4 +70,30 @@ describe('audit pillars', () => {
     expect(perfChecks.find((c) => c.id === 'performance.render_blocking_scripts')?.status).toBe('fail');
     expect(perfChecks.find((c) => c.id === 'performance.accessible_controls')?.status).toBe('warn');
   });
+
+  it('handles special characters in input id without selector crash and allows maximum-scale=1.5', () => {
+    const html = `
+      <html lang="en">
+        <head>
+          <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1.5" />
+          <title>Privacy Policy Guide</title>
+        </head>
+        <body>
+          <main>
+            <h1>Welcome</h1>
+            <label for="foo\\">Email</label>
+            <input id="foo\\" type="email" />
+          </main>
+        </body>
+      </html>
+    `;
+    const $ = cheerio.load(html);
+    const seoChecks = evaluateSeoPillar($);
+    const perfChecks = evaluatePerformancePillar($);
+    const complianceChecks = evaluateCompliancePillar($, false);
+
+    expect(seoChecks.find((c) => c.id === 'seo.viewport_meta')?.status).toBe('pass');
+    expect(perfChecks.find((c) => c.id === 'performance.accessible_controls')?.status).toBe('pass');
+    expect(complianceChecks.find((c) => c.id === 'compliance.privacy_policy')?.status).toBe('fail');
+  });
 });

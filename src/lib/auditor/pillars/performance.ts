@@ -243,6 +243,14 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
     }
   });
 
+  const labelForIds = new Set<string>();
+  $('label[for]').each((_idx, labelEl) => {
+    const forId = ($(labelEl).attr('for') ?? '').trim();
+    if (forId) {
+      labelForIds.add(forId);
+    }
+  });
+
   $('input, select, textarea').each((_idx, el) => {
     const tagName = el.tagName?.toLowerCase() ?? 'input';
     const type = ($(el).attr('type') ?? 'text').trim().toLowerCase();
@@ -254,8 +262,7 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
     const value = ($(el).attr('value') ?? '').trim();
     const id = ($(el).attr('id') ?? '').trim();
     const isWrappedByLabel = $(el).closest('label').length > 0;
-    const hasExplicitLabel =
-      id !== '' && $(`label[for="${id.replace(/"/g, '\\"')}"]`).length > 0;
+    const hasExplicitLabel = id !== '' && labelForIds.has(id);
 
     const isButtonInput =
       tagName === 'input' &&

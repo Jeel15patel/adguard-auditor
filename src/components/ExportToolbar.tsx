@@ -1,7 +1,7 @@
 'use client';
 
 import { Check, Copy, FileCode2, FileJson, RotateCw } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { serializeAuditToJson } from '@/lib/export/json';
 import { formatAuditToMarkdown } from '@/lib/export/markdown';
@@ -32,7 +32,7 @@ function triggerDownload(filename: string, content: string, mimeType: string) {
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function ExportToolbar({
@@ -42,6 +42,15 @@ export function ExportToolbar({
   onAnnounce,
 }: ExportToolbarProps) {
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleExportMarkdown = () => {
     const md = formatAuditToMarkdown(result);
@@ -63,7 +72,10 @@ export function ExportToolbar({
       await navigator.clipboard.writeText(md);
       setCopied(true);
       onAnnounce('Markdown audit report copied to clipboard.');
-      window.setTimeout(() => setCopied(false), 2000);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 2000);
     } catch {
       onAnnounce('Clipboard unavailable; use Export .md instead.');
     }

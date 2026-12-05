@@ -7,7 +7,11 @@ import type { AuditApiResponse, AuditError } from '@/lib/types/audit';
 import {
   AuditRequestSchema,
   formatZodFieldErrors,
+  MAX_HTML_BYTES,
 } from '@/lib/validation/audit-request';
+
+// Allow 2 MiB HTML payload + JSON wrapper/sourceLabel overhead
+const MAX_REQUEST_BODY_BYTES = MAX_HTML_BYTES + 256 * 1024;
 
 export interface AuditRouteDeps {
   fetchHtml?: typeof safeFetchHtml;
@@ -21,6 +25,82 @@ function jsonError(error: AuditError): NextResponse<AuditApiResponse> {
   );
 }
 
+async function readBoundedJsonBody(
+  request: Request
+): Promise<{ ok: true; data: unknown } | { ok: false; error: AuditError }> {
+  const contentLengthRaw = request.headers.get('content-length');
+  if (contentLengthRaw !== null) {
+    const contentLength = Number(contentLengthRaw);
+    if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BODY_BYTES) {
+      return {
+        ok: false,
+        error: {
+          code: 'PAYLOAD_TOO_LARGE',
+          message: `Request body exceeds maximum allowed size of ${MAX_REQUEST_BODY_BYTES} bytes.`,
+          httpStatus: 413,
+          details: { maxBytes: MAX_REQUEST_BODY_BYTES, actualBytes: contentLength },
+        },
+      };
+    }
+  }
+
+  let rawText = '';
+  if (request.body) {
+    const reader = request.body.getReader();
+    const decoder = new TextDecoder();
+    let totalBytes = 0;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > MAX_REQUEST_BODY_BYTES) {
+          await reader.cancel();
+          return {
+            ok: false,
+            error: {
+              code: 'PAYLOAD_TOO_LARGE',
+              message: `Request body exceeds maximum allowed size of ${MAX_REQUEST_BODY_BYTES} bytes.`,
+              httpStatus: 413,
+              details: { maxBytes: MAX_REQUEST_BODY_BYTES, actualBytes: totalBytes },
+            },
+          };
+        }
+        rawText += decoder.decode(value, { stream: true });
+      }
+    }
+    rawText += decoder.decode();
+  } else {
+    rawText = await request.text();
+    const actualBytes = Buffer.byteLength(rawText, 'utf8');
+    if (actualBytes > MAX_REQUEST_BODY_BYTES) {
+      return {
+        ok: false,
+        error: {
+          code: 'PAYLOAD_TOO_LARGE',
+          message: `Request body exceeds maximum allowed size of ${MAX_REQUEST_BODY_BYTES} bytes.`,
+          httpStatus: 413,
+          details: { maxBytes: MAX_REQUEST_BODY_BYTES, actualBytes },
+        },
+      };
+    }
+  }
+
+  try {
+    return { ok: true, data: JSON.parse(rawText) as unknown };
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Request body must be valid JSON.',
+        httpStatus: 400,
+      },
+    };
+  }
+}
+
 export function createAuditPostHandler(deps: AuditRouteDeps = {}) {
   const fetchHtmlFn = deps.fetchHtml ?? safeFetchHtml;
   const fetchPageSpeedFn = deps.fetchPageSpeed ?? fetchPageSpeedInsights;
@@ -28,18 +108,12 @@ export function createAuditPostHandler(deps: AuditRouteDeps = {}) {
   return async function POST(
     request: Request
   ): Promise<NextResponse<AuditApiResponse>> {
-    let rawBody: unknown;
-    try {
-      rawBody = await request.json();
-    } catch {
-      return jsonError({
-        code: 'VALIDATION_ERROR',
-        message: 'Request body must be valid JSON.',
-        httpStatus: 400,
-      });
+    const bodyResult = await readBoundedJsonBody(request);
+    if (!bodyResult.ok) {
+      return jsonError(bodyResult.error);
     }
 
-    const parsed = AuditRequestSchema.safeParse(rawBody);
+    const parsed = AuditRequestSchema.safeParse(bodyResult.data);
     if (!parsed.success) {
       return jsonError({
         code: 'VALIDATION_ERROR',

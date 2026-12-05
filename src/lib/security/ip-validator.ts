@@ -145,13 +145,15 @@ const BLOCKED_IPV4_RANGES: readonly CidrRange[] = [
 ];
 
 const BLOCKED_IPV6_RANGES: readonly CidrRange[] = [
-  ipv6Cidr('::/128'),          // Unspecified
-  ipv6Cidr('::1/128'),         // Loopback
+  ipv6Cidr('::/96'),           // Unspecified (::), loopback (::1), & deprecated IPv4-compatible (::127.0.0.1)
+  ipv6Cidr('::ffff:0:0:0/96'), // IPv4-translated (SIIT)
   ipv6Cidr('100::/64'),        // Discard-only
   ipv6Cidr('2001::/32'),       // Teredo tunneling
+  ipv6Cidr('2001:2::/48'),     // Benchmarking
   ipv6Cidr('2001:db8::/32'),   // Documentation
   ipv6Cidr('2002::/16'),       // 6to4 tunneling (can encode private IPv4)
   ipv6Cidr('64:ff9b::/96'),    // NAT64
+  ipv6Cidr('64:ff9b:1::/48'),  // Local-use NAT64 (RFC 8215)
   ipv6Cidr('fc00::/7'),        // Unique local addresses (includes fd00:ec2::254)
   ipv6Cidr('fe80::/10'),       // Link-local
   ipv6Cidr('ff00::/8'),        // Multicast
@@ -225,6 +227,11 @@ export function isBlockedHostname(rawHostname: string): boolean {
   }
 
   if (BLOCKED_EXACT_HOSTNAMES.has(normalized)) {
+    return true;
+  }
+
+  // Block single-label unqualified hostnames (e.g., internal service names like "redis" or "metadata")
+  if (!normalized.includes('.')) {
     return true;
   }
 

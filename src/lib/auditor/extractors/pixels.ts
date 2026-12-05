@@ -17,57 +17,45 @@ function sanitizeSnippet(raw: string): string {
   return `${normalized.slice(0, MAX_EVIDENCE_LENGTH - 3)}...`;
 }
 
-function classifyGa4Id(id: string): PixelValidationStatus {
-  if (/^G-(?:X+|0+|1234567890|TEST|DEMO|YOUR)/i.test(id)) {
-    return 'placeholder';
-  }
-  if (/^G-[A-Z0-9]{6,12}$/i.test(id)) {
-    return 'valid';
-  }
-  return 'malformed';
+interface VendorIdRule {
+  placeholderRegex: RegExp;
+  validRegex: RegExp;
 }
 
-function classifyGtmId(id: string): PixelValidationStatus {
-  if (/^GTM-(?:X+|0+|12345|TEST|DEMO|YOUR)/i.test(id)) {
-    return 'placeholder';
-  }
-  if (/^GTM-[A-Z0-9]{5,10}$/i.test(id)) {
-    return 'valid';
-  }
-  return 'malformed';
-}
+const VENDOR_ID_RULES: Record<
+  Exclude<PixelVendor, 'shopify' | 'ua'>,
+  VendorIdRule
+> = {
+  ga4: {
+    placeholderRegex: /^G-(?:X+|0+|1234567890|TEST|DEMO|YOUR)/i,
+    validRegex: /^G-[A-Z0-9]{6,12}$/i,
+  },
+  gtm: {
+    placeholderRegex: /^GTM-(?:X+|0+|12345|TEST|DEMO|YOUR)/i,
+    validRegex: /^GTM-[A-Z0-9]{5,10}$/i,
+  },
+  meta: {
+    placeholderRegex:
+      /^(?:0+|1+|123456789012345|1234567890123456|YOUR_PIXEL_ID|PIXEL_ID|TEST.*)$/i,
+    validRegex: /^\d{15,16}$/,
+  },
+  google_ads: {
+    placeholderRegex: /^AW-(?:X+|0+|123456789|1234567890|TEST|DEMO)/i,
+    validRegex: /^AW-\d{7,12}$/i,
+  },
+  tiktok: {
+    placeholderRegex: /^(?:X+|0+|YOUR_PIXEL.*|TEST.*|DEMO.*)$/i,
+    validRegex: /^[A-Z0-9]{15,24}$/i,
+  },
+};
 
-function classifyMetaId(id: string): PixelValidationStatus {
-  if (
-    /^(?:0+|1+|123456789012345|1234567890123456|YOUR_PIXEL_ID|PIXEL_ID|TEST.*)$/i.test(
-      id
-    )
-  ) {
-    return 'placeholder';
-  }
-  if (/^\d{15,16}$/.test(id)) {
-    return 'valid';
-  }
-  return 'malformed';
-}
-
-function classifyGoogleAdsId(id: string): PixelValidationStatus {
-  if (/^AW-(?:X+|0+|123456789|1234567890|TEST|DEMO)/i.test(id)) {
-    return 'placeholder';
-  }
-  if (/^AW-\d{7,12}$/i.test(id)) {
-    return 'valid';
-  }
-  return 'malformed';
-}
-
-function classifyTikTokId(id: string): PixelValidationStatus {
-  if (/^(?:X+|0+|YOUR_PIXEL.*|TEST.*|DEMO.*)$/i.test(id)) {
-    return 'placeholder';
-  }
-  if (/^[A-Z0-9]{15,24}$/i.test(id)) {
-    return 'valid';
-  }
+function classifyVendorId(
+  vendor: Exclude<PixelVendor, 'shopify' | 'ua'>,
+  id: string
+): PixelValidationStatus {
+  const rule = VENDOR_ID_RULES[vendor];
+  if (rule.placeholderRegex.test(id)) return 'placeholder';
+  if (rule.validRegex.test(id)) return 'valid';
   return 'malformed';
 }
 
@@ -121,6 +109,26 @@ export interface PixelExtractionResult {
   hasShopifyWebPixel: boolean;
 }
 
+const INLINE_GTAG_PATTERNS: ReadonlyArray<{
+  vendor: 'ga4' | 'google_ads' | 'ua';
+  regex: RegExp;
+  isLegacy?: boolean;
+}> = [
+  {
+    vendor: 'ga4',
+    regex: /gtag\(\s*['"]config['"]\s*,\s*['"](G-[A-Za-z0-9_-]+)['"]/gi,
+  },
+  {
+    vendor: 'google_ads',
+    regex: /gtag\(\s*['"]config['"]\s*,\s*['"](AW-[A-Za-z0-9_-]+)['"]/gi,
+  },
+  {
+    vendor: 'ua',
+    regex: /(?:ga\(\s*['"]create['"]\s*,|gtag\(\s*['"]config['"]\s*,)\s*['"](UA-\d{4,10}-\d{1,4})['"]/gi,
+    isLegacy: true,
+  },
+];
+
 /**
  * Extracts and validates tracking pixels, tag containers, and Shopify signals
  * across script tags, inline JS, meta tags, and noscript fallbacks.
@@ -137,14 +145,16 @@ export function extractPixels($: CheerioAPI): PixelExtractionResult {
     const src = $(el).attr('src')?.trim() ?? '';
     if (!src) return;
 
-    const gtagMatch = src.match(/googletagmanager\.com\/gtag\/js\?[^"']*id=([A-Za-z0-9_-]+)/i);
+    const gtagMatch = src.match(
+      /googletagmanager\.com\/gtag\/js\?(?:[^"']*&)?id=([A-Za-z0-9_-]+)/i
+    );
     if (gtagMatch?.[1]) {
       const id = gtagMatch[1];
       if (/^G-/i.test(id)) {
         acc.add({
           vendor: 'ga4',
           id,
-          status: classifyGa4Id(id),
+          status: classifyVendorId('ga4', id),
           detectionMethod: 'script_src',
           isJsInit: false,
           evidence: `<script src="${src}">`,
@@ -153,7 +163,7 @@ export function extractPixels($: CheerioAPI): PixelExtractionResult {
         acc.add({
           vendor: 'google_ads',
           id,
-          status: classifyGoogleAdsId(id),
+          status: classifyVendorId('google_ads', id),
           detectionMethod: 'script_src',
           isJsInit: false,
           evidence: `<script src="${src}">`,
@@ -170,12 +180,14 @@ export function extractPixels($: CheerioAPI): PixelExtractionResult {
       }
     }
 
-    const gtmMatch = src.match(/googletagmanager\.com\/gtm\.js\?[^"']*id=([A-Za-z0-9_-]+)/i);
+    const gtmMatch = src.match(
+      /googletagmanager\.com\/gtm\.js\?(?:[^"']*&)?id=([A-Za-z0-9_-]+)/i
+    );
     if (gtmMatch?.[1]) {
       acc.add({
         vendor: 'gtm',
         id: gtmMatch[1],
-        status: classifyGtmId(gtmMatch[1]),
+        status: classifyVendorId('gtm', gtmMatch[1]),
         detectionMethod: 'script_src',
         isJsInit: true,
         evidence: `<script src="${src}">`,
@@ -189,12 +201,14 @@ export function extractPixels($: CheerioAPI): PixelExtractionResult {
       }
     }
 
-    const ttMatch = src.match(/analytics\.tiktok\.com\/.*sdkid=([A-Za-z0-9_-]+)/i);
+    const ttMatch = src.match(
+      /analytics\.tiktok\.com\/[^"']*[?&]sdkid=([A-Za-z0-9_-]+)/i
+    );
     if (ttMatch?.[1]) {
       acc.add({
         vendor: 'tiktok',
         id: ttMatch[1],
-        status: classifyTikTokId(ttMatch[1]),
+        status: classifyVendorId('tiktok', ttMatch[1]),
         detectionMethod: 'script_src',
         isJsInit: false,
         evidence: `<script src="${src}">`,
@@ -207,7 +221,6 @@ export function extractPixels($: CheerioAPI): PixelExtractionResult {
     const code = $(el).html() ?? '';
     if (!code.trim()) return;
 
-    // Shopify globals & Web Pixels
     const shopifyShopMatch = code.match(/Shopify\.shop\s*=\s*['"]([^'"]+)['"]/i);
     if (
       shopifyShopMatch?.[1] ||
@@ -223,70 +236,42 @@ export function extractPixels($: CheerioAPI): PixelExtractionResult {
         status: 'valid',
         detectionMethod: 'shopify_global',
         isJsInit: false,
-        evidence: shopifyShopMatch?.[0] ?? 'Shopify storefront analytics/global detected',
+        evidence:
+          shopifyShopMatch?.[0] ?? 'Shopify storefront analytics/global detected',
       });
     }
 
-    // GA4 gtag('config', 'G-...') or direct G- IDs in inline gtag/GTM snippets
-    for (const match of code.matchAll(
-      /gtag\(\s*['"]config['"]\s*,\s*['"](G-[A-Za-z0-9_-]+)['"]/gi
-    )) {
-      const id = match[1];
-      if (!id) continue;
-      acc.add({
-        vendor: 'ga4',
-        id,
-        status: classifyGa4Id(id),
-        detectionMethod: 'inline_script',
-        isJsInit: true,
-        evidence: match[0],
-      });
+    for (const pattern of INLINE_GTAG_PATTERNS) {
+      for (const match of code.matchAll(pattern.regex)) {
+        const id = match[1];
+        if (!id) continue;
+        acc.add({
+          vendor: pattern.vendor,
+          id,
+          status: pattern.isLegacy
+            ? 'legacy'
+            : classifyVendorId(
+                pattern.vendor as 'ga4' | 'google_ads',
+                id
+              ),
+          detectionMethod: 'inline_script',
+          isJsInit: true,
+          evidence: match[0],
+        });
+      }
     }
 
-    // Google Ads AW-...
-    for (const match of code.matchAll(
-      /gtag\(\s*['"]config['"]\s*,\s*['"](AW-[A-Za-z0-9_-]+)['"]/gi
-    )) {
-      const id = match[1];
-      if (!id) continue;
-      acc.add({
-        vendor: 'google_ads',
-        id,
-        status: classifyGoogleAdsId(id),
-        detectionMethod: 'inline_script',
-        isJsInit: true,
-        evidence: match[0],
-      });
-    }
-
-    // Legacy UA-...
-    for (const match of code.matchAll(
-      /(?:ga\(\s*['"]create['"]\s*,|gtag\(\s*['"]config['"]\s*,)\s*['"](UA-\d{4,10}-\d{1,4})['"]/gi
-    )) {
-      const id = match[1];
-      if (!id) continue;
-      acc.add({
-        vendor: 'ua',
-        id,
-        status: 'legacy',
-        detectionMethod: 'inline_script',
-        isJsInit: true,
-        evidence: match[0],
-      });
-    }
-
-    // GTM inline loader: (w,d,s,l,i){...}(window,document,'script','dataLayer','GTM-...')
-    for (const match of code.matchAll(
-      /['"](GTM-[A-Z0-9_-]{2,15})['"]/gi
-    )) {
-      const id = match[1];
-      if (!id) continue;
-      const isBootstrap = /googletagmanager\.com\/gtm\.js/i.test(code) || /dataLayer/i.test(code);
-      if (isBootstrap) {
+    // Match genuine GTM inline bootstrap snippets (not arbitrary strings near dataLayer)
+    if (/(?:gtm\.js|gtm\.start)/i.test(code)) {
+      for (const match of code.matchAll(
+        /(?:gtm\.js\?(?:[^"']*&)?id=|['"](?:dataLayer|[a-zA-Z0-9_$]+)['"]\s*,\s*['"])(GTM-[A-Z0-9_-]{2,15})['"]?/gi
+      )) {
+        const id = match[1];
+        if (!id) continue;
         acc.add({
           vendor: 'gtm',
           id,
-          status: classifyGtmId(id),
+          status: classifyVendorId('gtm', id),
           detectionMethod: 'inline_script',
           isJsInit: true,
           evidence: `GTM bootstrap ('${id}')`,
@@ -294,16 +279,16 @@ export function extractPixels($: CheerioAPI): PixelExtractionResult {
       }
     }
 
-    // Meta Pixel fbq('init', '...')
+    // Meta Pixel fbq('init', '...') or strictly numeric unquoted fbq('init', 148290341827364)
     for (const match of code.matchAll(
-      /fbq\(\s*['"]init['"]\s*,\s*['"]?([A-Za-z0-9_-]+)['"]?/gi
+      /fbq\(\s*['"]init['"]\s*,\s*(?:['"]([A-Za-z0-9_-]+)['"]|(\d+))/gi
     )) {
-      const id = match[1];
+      const id = match[1] ?? match[2];
       if (!id) continue;
       acc.add({
         vendor: 'meta',
         id,
-        status: classifyMetaId(id),
+        status: classifyVendorId('meta', id),
         detectionMethod: 'inline_script',
         isJsInit: true,
         evidence: match[0],
@@ -311,15 +296,13 @@ export function extractPixels($: CheerioAPI): PixelExtractionResult {
     }
 
     // TikTok ttq.load('...')
-    for (const match of code.matchAll(
-      /ttq\.load\(\s*['"]([^'"]+)['"]/gi
-    )) {
+    for (const match of code.matchAll(/ttq\.load\(\s*['"]([^'"]+)['"]/gi)) {
       const id = match[1];
       if (!id) continue;
       acc.add({
         vendor: 'tiktok',
         id,
-        status: classifyTikTokId(id),
+        status: classifyVendorId('tiktok', id),
         detectionMethod: 'inline_script',
         isJsInit: true,
         evidence: match[0],
@@ -332,26 +315,30 @@ export function extractPixels($: CheerioAPI): PixelExtractionResult {
     const html = $(el).html() ?? '';
     if (!html) return;
 
-    const gtmNoscript = html.match(/googletagmanager\.com\/ns\.html\?[^"']*id=([A-Za-z0-9_-]+)/i);
+    const gtmNoscript = html.match(
+      /googletagmanager\.com\/ns\.html\?(?:[^"']*&)?id=([A-Za-z0-9_-]+)/i
+    );
     if (gtmNoscript?.[1]) {
       hasGtmNoscript = true;
       acc.add({
         vendor: 'gtm',
         id: gtmNoscript[1],
-        status: classifyGtmId(gtmNoscript[1]),
+        status: classifyVendorId('gtm', gtmNoscript[1]),
         detectionMethod: 'noscript',
         isJsInit: false,
         evidence: `<noscript> GTM iframe (${gtmNoscript[1]})`,
       });
     }
 
-    const fbNoscript = html.match(/facebook\.com\/tr\?[^"']*id=([A-Za-z0-9_-]+)/i);
+    const fbNoscript = html.match(
+      /facebook\.com\/tr\?(?:[^"']*&)?id=([A-Za-z0-9_-]+)/i
+    );
     if (fbNoscript?.[1]) {
       hasMetaNoscript = true;
       acc.add({
         vendor: 'meta',
         id: fbNoscript[1],
-        status: classifyMetaId(fbNoscript[1]),
+        status: classifyVendorId('meta', fbNoscript[1]),
         detectionMethod: 'noscript',
         isJsInit: false,
         evidence: `<noscript> Meta Pixel img (${fbNoscript[1]})`,
@@ -362,8 +349,9 @@ export function extractPixels($: CheerioAPI): PixelExtractionResult {
   // 4. Inspect Shopify domain/section signals if not already recorded via inline script
   if (!isShopifyDetected) {
     const hasShopifyAssets =
-      $('link[href*="cdn.shopify.com"], script[src*="cdn.shopify.com"], [id^="shopify-section-"], meta[name="shopify-checkout-api-token"]')
-        .length > 0;
+      $(
+        'link[href*="cdn.shopify.com"], script[src*="cdn.shopify.com"], [id^="shopify-section-"], meta[name="shopify-checkout-api-token" i]'
+      ).length > 0;
     if (hasShopifyAssets) {
       isShopifyDetected = true;
     }

@@ -36,6 +36,7 @@ export function HistoryDrawer({
 }: HistoryDrawerProps) {
   const [confirmClear, setConfirmClear] = useState(false);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
@@ -49,6 +50,23 @@ export function HistoryDrawer({
         setConfirmClear(false);
         onClose();
         returnFocusRef.current?.focus();
+        return;
+      }
+
+      if (event.key === 'Tab' && drawerRef.current) {
+        const focusable = drawerRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusable.length === 0) return;
+        const first = focusable[0]!;
+        const last = focusable[focusable.length - 1]!;
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
 
@@ -74,6 +92,7 @@ export function HistoryDrawer({
         className="fixed inset-0 bg-black/40"
       />
       <aside
+        ref={drawerRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="history-drawer-title"
@@ -149,6 +168,7 @@ export function HistoryDrawer({
                       onSelectEntry(entry);
                       setConfirmClear(false);
                       onClose();
+                      returnFocusRef.current?.focus();
                     }}
                     className="flex min-w-0 flex-1 flex-col gap-1.5 rounded p-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-link)]"
                   >
