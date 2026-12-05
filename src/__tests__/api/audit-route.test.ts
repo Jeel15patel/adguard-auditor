@@ -46,10 +46,19 @@ describe('POST /api/audit', () => {
       fetchHtml: async () => ({
         html: sampleHtml,
         finalUrl: 'https://pulseflow.example.com/',
+        statusCode: 200,
         redirectCount: 0,
+        redirectChain: ['https://pulseflow.example.com/'],
         htmlBytes: Buffer.byteLength(sampleHtml, 'utf8'),
         contentType: 'text/html',
+        headers: {},
         fetchDurationMs: 25,
+      }),
+      fetchText: async () => ({
+        statusCode: 200,
+        text: 'User-agent: *\nAllow: /',
+        finalUrl: 'https://pulseflow.example.com/robots.txt',
+        contentType: 'text/plain',
       }),
       fetchPageSpeed: async () => ({
         status: 'ok',
@@ -63,10 +72,19 @@ describe('POST /api/audit', () => {
       fetchHtml: async () => ({
         html: sampleHtml,
         finalUrl: 'https://pulseflow.example.com/',
+        statusCode: 200,
         redirectCount: 0,
+        redirectChain: ['https://pulseflow.example.com/'],
         htmlBytes: Buffer.byteLength(sampleHtml, 'utf8'),
         contentType: 'text/html',
+        headers: {},
         fetchDurationMs: 25,
+      }),
+      fetchText: async () => ({
+        statusCode: 200,
+        text: 'User-agent: *\nAllow: /',
+        finalUrl: 'https://pulseflow.example.com/robots.txt',
+        contentType: 'text/plain',
       }),
       fetchPageSpeed: async () => ({
         status: 'error',

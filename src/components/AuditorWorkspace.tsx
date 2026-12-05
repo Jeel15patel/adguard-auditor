@@ -8,13 +8,22 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 
+import { CompareDiffView } from '@/components/CompareDiffView';
 import { HistoryDrawer } from '@/components/HistoryDrawer';
 import { PillarFindingsList } from '@/components/PillarFindingsList';
 import { PixelInventoryTable } from '@/components/PixelInventoryTable';
 import { ScanInputPanel } from '@/components/ScanInputPanel';
 import { ScoreDashboard } from '@/components/ScoreDashboard';
+import { SocialSerpPreview } from '@/components/SocialSerpPreview';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { AUDIT_PRESETS } from '@/lib/presets';
 import {
@@ -30,6 +39,7 @@ import type {
   AuditPreset,
   AuditRequest,
   AuditResult,
+  PageSpeedApiResponse,
 } from '@/lib/types/audit';
 
 const EMPTY_HISTORY: AuditResult[] = [];
@@ -43,11 +53,7 @@ function useClientHydrated(): boolean {
   );
 }
 
-function AuditLoadingSkeleton({
-  onCancel,
-}: {
-  onCancel: () => void;
-}) {
+function AuditLoadingSkeleton({ onCancel }: { onCancel: () => void }) {
   return (
     <section
       aria-busy="true"
@@ -56,7 +62,7 @@ function AuditLoadingSkeleton({
     >
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
         <p className="text-sm font-medium text-[var(--text-primary)]">
-          Fetching markup and evaluating 25 pixel, compliance, SEO, and accessibility checks...
+          Fetching page markup, robots.txt, and evaluating compliance, pixel, SEO, and performance checks...
         </p>
         <button
           type="button"
@@ -108,9 +114,11 @@ export function AuditorWorkspace() {
   const [includePageSpeed, setIncludePageSpeed] = useState(true);
 
   const [isLoading, setIsLoading] = useState(false);
+  const [isPsiLoading, setIsPsiLoading] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
   const [activeResult, setActiveResult] = useState<AuditResult | null>(null);
+  const [compareBaseline, setCompareBaseline] = useState<AuditResult | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<
     AuditCategoryId | 'all'
   >('all');
@@ -120,6 +128,7 @@ export function AuditorWorkspace() {
   const [historyVersion, setHistoryVersion] = useState(0);
 
   const abortRef = useRef<AbortController | null>(null);
+  const psiAbortRef = useRef<AbortController | null>(null);
   const htmlTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const recentBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -131,6 +140,7 @@ export function AuditorWorkspace() {
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      psiAbortRef.current?.abort();
     };
   }, []);
 
@@ -138,68 +148,131 @@ export function AuditorWorkspace() {
     setDrawerOpen(false);
   }, []);
 
-  const executeAudit = useCallback(async (payload: AuditRequest) => {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
+  const fetchAsyncPageSpeed = useCallback(
+    async (auditId: string, targetUrl: string) => {
+      psiAbortRef.current?.abort();
+      const psiController = new AbortController();
+      psiAbortRef.current = psiController;
+      setIsPsiLoading(true);
 
-    setValidationError(null);
-    setRequestError(null);
-    setLastPayload(payload);
-    setIsLoading(true);
-    setAnnouncement('Starting page compliance audit.');
-
-    try {
-      const response = await fetch('/api/audit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-
-      if (abortRef.current !== controller) {
-        return;
+      try {
+        const psiRes = await fetch('/api/pagespeed', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: targetUrl }),
+          signal: psiController.signal,
+        });
+        if (psiAbortRef.current !== psiController) {
+          return;
+        }
+        const psiBody = (await psiRes.json()) as PageSpeedApiResponse;
+        if (psiAbortRef.current !== psiController || !psiBody.ok) {
+          return;
+        }
+        setActiveResult((prev) => {
+          if (!prev || prev.id !== auditId) return prev;
+          const updated: AuditResult = { ...prev, pageSpeed: psiBody.data };
+          saveAuditToHistory(updated);
+          setHistoryVersion((v) => v + 1);
+          return updated;
+        });
+      } catch {
+        // Silent degradation if cancelled or network drops during async PSI lookup
+      } finally {
+        if (psiAbortRef.current === psiController) {
+          setIsPsiLoading(false);
+        }
       }
+    },
+    []
+  );
 
-      const body = (await response.json()) as AuditApiResponse;
-      if (abortRef.current !== controller) {
-        return;
-      }
+  const executeAudit = useCallback(
+    async (payload: AuditRequest) => {
+      abortRef.current?.abort();
+      psiAbortRef.current?.abort();
+      setIsPsiLoading(false);
 
-      if (!response.ok || !body.ok) {
-        const message = !body.ok
-          ? body.error.message
-          : 'Audit request failed.';
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      setValidationError(null);
+      setRequestError(null);
+      setCompareBaseline(null);
+      setLastPayload(payload);
+      setIsLoading(true);
+      setAnnouncement('Starting page compliance audit.');
+
+      const wantsAsyncPsi =
+        payload.mode === 'url' && payload.options?.includePageSpeed !== false;
+
+      // Defer PSI from /api/audit so HTML/pixel results arrive immediately
+      const immediatePayload: AuditRequest =
+        payload.mode === 'url'
+          ? {
+              ...payload,
+              options: { ...payload.options, includePageSpeed: false },
+            }
+          : payload;
+
+      try {
+        const response = await fetch('/api/audit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(immediatePayload),
+          signal: controller.signal,
+        });
+
+        if (abortRef.current !== controller) {
+          return;
+        }
+
+        const body = (await response.json()) as AuditApiResponse;
+        if (abortRef.current !== controller) {
+          return;
+        }
+
+        if (!response.ok || !body.ok) {
+          const message = !body.ok
+            ? body.error.message
+            : 'Audit request failed.';
+          setRequestError(message);
+          setAnnouncement(`Audit failed: ${message}`);
+          return;
+        }
+
+        setActiveResult(body.data);
+        setSelectedCategory('all');
+        saveAuditToHistory(body.data);
+        setHistoryVersion((v) => v + 1);
+        setAnnouncement(
+          `Audit complete: score ${body.data.overallScore} out of 100, grade ${body.data.grade}, ${body.data.pixels.length} tracking signals detected.`
+        );
+
+        if (wantsAsyncPsi && body.data.mode === 'url') {
+          const psiTarget = body.data.metadata.finalUrl ?? body.data.metadata.target;
+          void fetchAsyncPageSpeed(body.data.id, psiTarget);
+        }
+      } catch (err) {
+        if (abortRef.current !== controller) {
+          return;
+        }
+        if (err instanceof Error && err.name === 'AbortError') {
+          setAnnouncement('Audit cancelled.');
+          return;
+        }
+        const message =
+          'Network error while running the audit. Check your connection and try again.';
         setRequestError(message);
-        setAnnouncement(`Audit failed: ${message}`);
-        return;
+        setAnnouncement(message);
+      } finally {
+        if (abortRef.current === controller) {
+          setIsLoading(false);
+        }
       }
-
-      setActiveResult(body.data);
-      setSelectedCategory('all');
-      saveAuditToHistory(body.data);
-      setHistoryVersion((v) => v + 1);
-      setAnnouncement(
-        `Audit complete: score ${body.data.overallScore} out of 100, grade ${body.data.grade}, ${body.data.pixels.length} tracking signals detected.`
-      );
-    } catch (err) {
-      if (abortRef.current !== controller) {
-        return;
-      }
-      if (err instanceof Error && err.name === 'AbortError') {
-        setAnnouncement('Audit cancelled.');
-        return;
-      }
-      const message =
-        'Network error while running the audit. Check your connection and try again.';
-      setRequestError(message);
-      setAnnouncement(message);
-    } finally {
-      if (abortRef.current === controller) {
-        setIsLoading(false);
-      }
-    }
-  }, []);
+    },
+    [fetchAsyncPageSpeed]
+  );
 
   const handleRunUrlAudit = () => {
     const trimmed = urlInput.trim();
@@ -229,7 +302,9 @@ export function AuditorWorkspace() {
 
   const handleRunHtmlAudit = () => {
     if (!htmlInput.trim()) {
-      setValidationError('Paste HTML or Shopify Liquid markup before running an audit.');
+      setValidationError(
+        'Paste HTML or Shopify Liquid markup before running an audit.'
+      );
       return;
     }
 
@@ -254,7 +329,9 @@ export function AuditorWorkspace() {
 
   const handleCancelLoading = () => {
     abortRef.current?.abort();
+    psiAbortRef.current?.abort();
     setIsLoading(false);
+    setIsPsiLoading(false);
   };
 
   const handleSwitchToHtmlMode = () => {
@@ -288,7 +365,10 @@ export function AuditorWorkspace() {
   return (
     <div className="flex min-h-screen flex-col">
       {/* Sticky Utility Header */}
-      <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-xs">
+      <header
+        data-print-hide="true"
+        className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-xs"
+      >
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3">
             <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--accent-primary)] text-white">
@@ -409,10 +489,30 @@ export function AuditorWorkspace() {
               selectedCategory={selectedCategory}
               onSelectCategory={setSelectedCategory}
               isLoading={isLoading}
+              isPsiLoading={isPsiLoading}
+              historyCount={history.length}
+              onOpenComparePicker={() => setDrawerOpen(true)}
               onRescan={handleRescan}
               onAnnounce={setAnnouncement}
             />
+
+            {compareBaseline && (
+              <CompareDiffView
+                current={activeResult}
+                baseline={compareBaseline}
+                onClose={() => setCompareBaseline(null)}
+              />
+            )}
+
+            {activeResult.metadata.seoPreview && (
+              <SocialSerpPreview
+                preview={activeResult.metadata.seoPreview}
+                structuredDataTypes={activeResult.metadata.structuredDataTypes}
+              />
+            )}
+
             <PixelInventoryTable pixels={activeResult.pixels} />
+
             <PillarFindingsList
               key={`findings-${activeResult.id}`}
               result={activeResult}
@@ -474,6 +574,7 @@ export function AuditorWorkspace() {
                         type="button"
                         onClick={() => {
                           setActiveResult(item);
+                          setCompareBaseline(null);
                           setSelectedCategory('all');
                         }}
                         className="flex flex-col gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)]/50 p-3 text-left transition-colors hover:border-[var(--border-input)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-link)]"
@@ -497,19 +598,29 @@ export function AuditorWorkspace() {
       <HistoryDrawer
         isOpen={drawerOpen}
         history={history}
+        activeResultId={activeResult?.id}
         onClose={handleCloseDrawer}
         onSelectEntry={(entry) => {
           setRequestError(null);
+          setCompareBaseline(null);
           setActiveResult(entry);
           setSelectedCategory('all');
           setAnnouncement(`Loaded saved audit for ${entry.metadata.target}.`);
         }}
+        onCompareEntry={(entry) => {
+          setCompareBaseline(entry);
+          setAnnouncement(`Comparing current audit against ${entry.metadata.target}.`);
+        }}
         onDeleteEntry={(id) => {
           removeAuditFromHistory(id);
           setHistoryVersion((v) => v + 1);
+          if (compareBaseline?.id === id) {
+            setCompareBaseline(null);
+          }
         }}
         onClearAll={() => {
           clearAuditHistory();
+          setCompareBaseline(null);
           setHistoryVersion((v) => v + 1);
         }}
         returnFocusRef={recentBtnRef}

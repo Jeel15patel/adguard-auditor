@@ -86,6 +86,7 @@ export function PillarFindingsList({
     getInitialExpandedId(result)
   );
   const [copiedCheckId, setCopiedCheckId] = useState<string | null>(null);
+  const [copiedSnippetId, setCopiedSnippetId] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -164,6 +165,21 @@ export function PillarFindingsList({
         window.clearTimeout(copyTimerRef.current);
       }
       copyTimerRef.current = window.setTimeout(() => setCopiedCheckId(null), 2000);
+    } catch {
+      onAnnounce('Clipboard unavailable.');
+    }
+  };
+
+  const handleCopySnippet = async (check: AuditCheck) => {
+    if (!check.fixSnippet) return;
+    try {
+      await navigator.clipboard.writeText(check.fixSnippet.code);
+      setCopiedSnippetId(check.id);
+      onAnnounce(`Copied fix snippet for ${check.title}.`);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopiedSnippetId(null), 2000);
     } catch {
       onAnnounce('Clipboard unavailable.');
     }
@@ -391,6 +407,31 @@ export function PillarFindingsList({
                         </div>
                         <pre className="font-mono-code overflow-x-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-3 text-[11px] leading-relaxed text-[var(--text-primary)]">
                           {check.evidence.join('\n')}
+                        </pre>
+                      </div>
+                    )}
+
+                    {check.fixSnippet && (
+                      <div>
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <h4 className="font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                            Ready-to-Paste Fix ({check.fixSnippet.label})
+                          </h4>
+                          <button
+                            type="button"
+                            onClick={() => handleCopySnippet(check)}
+                            className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-[var(--accent-link)] hover:bg-[var(--bg-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-link)]"
+                          >
+                            {copiedSnippetId === check.id ? (
+                              <Check className="h-3 w-3" aria-hidden="true" />
+                            ) : (
+                              <Copy className="h-3 w-3" aria-hidden="true" />
+                            )}
+                            {copiedSnippetId === check.id ? 'Copied Snippet' : 'Copy Fix'}
+                          </button>
+                        </div>
+                        <pre className="font-mono-code overflow-x-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-3 text-[11px] leading-relaxed text-[var(--text-primary)]">
+                          {check.fixSnippet.code}
                         </pre>
                       </div>
                     )}

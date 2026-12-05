@@ -1,6 +1,6 @@
 'use client';
 
-import { Check, Copy, FileCode2, FileJson, RotateCw } from 'lucide-react';
+import { Check, Copy, FileCode2, FileJson, Printer, RotateCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { serializeAuditToJson } from '@/lib/export/json';
@@ -82,7 +82,7 @@ export function ExportToolbar({
   };
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div data-print-hide="true" className="flex flex-wrap items-center gap-2">
       <button
         type="button"
         onClick={handleExportMarkdown}
@@ -112,6 +112,15 @@ export function ExportToolbar({
           <Copy className="h-3.5 w-3.5" aria-hidden="true" />
         )}
         {copied ? 'Copied' : 'Copy .md'}
+      </button>
+
+      <button
+        type="button"
+        onClick={() => window.print()}
+        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-link)]"
+      >
+        <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+        Print / PDF
       </button>
 
       <button

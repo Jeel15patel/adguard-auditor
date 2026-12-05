@@ -83,3 +83,25 @@ body {
     scroll-behavior: auto !important;
   }
 }
+
+@media print {
+  :root,
+  :root[data-theme="dark"] {
+    --bg-canvas: #ffffff;
+    --bg-surface: #ffffff;
+    --bg-surface-muted: #f8fafc;
+    --bg-code: #f8fafc;
+    --text-primary: #0f172a;
+    --text-secondary: #475569;
+    --border-subtle: #cbd5e1;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  [data-print-hide="true"] {
+    display: none !important;
+  }
+}

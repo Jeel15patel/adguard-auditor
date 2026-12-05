@@ -1,6 +1,6 @@
 'use client';
 
-import { Trash2, X } from 'lucide-react';
+import { GitCompareArrows, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import type { AuditResult } from '@/lib/types/audit';
@@ -8,8 +8,10 @@ import type { AuditResult } from '@/lib/types/audit';
 interface HistoryDrawerProps {
   isOpen: boolean;
   history: AuditResult[];
+  activeResultId?: string;
   onClose: () => void;
   onSelectEntry: (entry: AuditResult) => void;
+  onCompareEntry?: (entry: AuditResult) => void;
   onDeleteEntry: (id: string) => void;
   onClearAll: () => void;
   returnFocusRef: React.RefObject<HTMLButtonElement | null>;
@@ -28,8 +30,10 @@ function getScoreBadgeClasses(score: number): string {
 export function HistoryDrawer({
   isOpen,
   history,
+  activeResultId,
   onClose,
   onSelectEntry,
+  onCompareEntry,
   onDeleteEntry,
   onClearAll,
   returnFocusRef,
@@ -198,6 +202,25 @@ export function HistoryDrawer({
                       )}
                     </p>
                   </button>
+
+                  {activeResultId &&
+                    activeResultId !== entry.id &&
+                    onCompareEntry && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onCompareEntry(entry);
+                          setConfirmClear(false);
+                          onClose();
+                          returnFocusRef.current?.focus();
+                        }}
+                        aria-label={`Compare current audit with ${entry.metadata.target}`}
+                        title="Compare with current audit"
+                        className="inline-flex w-9 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] hover:text-[var(--accent-link)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-link)]"
+                      >
+                        <GitCompareArrows className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
 
                   <button
                     type="button"

@@ -72,6 +72,7 @@ export function ScanInputPanel({
 
   return (
     <section
+      data-print-hide="true"
       aria-labelledby="audit-input-heading"
       className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-6"
     >

@@ -16,6 +16,11 @@ const VENDOR_LABELS: Record<PixelVendor, string> = {
   meta: 'Meta Pixel',
   google_ads: 'Google Ads',
   tiktok: 'TikTok Pixel',
+  pinterest: 'Pinterest Tag',
+  snapchat: 'Snap Pixel',
+  linkedin: 'LinkedIn Insight',
+  bing: 'Microsoft UET',
+  reddit: 'Reddit Pixel',
 };
 
 function renderPixelStatusBadge(pixel: DetectedPixel) {
@@ -126,10 +131,27 @@ export function PixelInventoryTable({ pixels }: PixelInventoryTableProps) {
                     className="hover:bg-[var(--bg-surface-muted)]/50"
                   >
                     <td className="whitespace-nowrap px-3 py-2.5 font-medium text-[var(--text-primary)]">
-                      {VENDOR_LABELS[pixel.vendor]}
+                      <div>{VENDOR_LABELS[pixel.vendor]}</div>
+                      {pixel.sourceContext === 'shopify_web_pixel' && (
+                        <span className="mt-0.5 inline-block rounded bg-[var(--status-pass-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-pass-fg)]">
+                          Shopify Web Pixel
+                        </span>
+                      )}
                     </td>
                     <td className="font-mono-code px-3 py-2.5 font-medium text-[var(--text-primary)]">
-                      {pixel.id}
+                      <div>{pixel.id}</div>
+                      {pixel.events && pixel.events.length > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {pixel.events.slice(0, 4).map((ev) => (
+                            <span
+                              key={ev}
+                              className="rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
+                            >
+                              {ev}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2.5">
                       {renderPixelStatusBadge(pixel)}

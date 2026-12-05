@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Eye,
   Gauge,
+  GitCompareArrows,
   Info,
   ShieldAlert,
   ShieldCheck,
@@ -26,6 +27,9 @@ interface ScoreDashboardProps {
   selectedCategory: AuditCategoryId | 'all';
   onSelectCategory: (category: AuditCategoryId | 'all') => void;
   isLoading: boolean;
+  isPsiLoading: boolean;
+  historyCount: number;
+  onOpenComparePicker: () => void;
   onRescan: () => void;
   onAnnounce: (message: string) => void;
 }
@@ -49,24 +53,35 @@ function getScoreTone(score: number) {
     return {
       stroke: 'var(--gauge-pass)',
       bar: 'bg-[var(--gauge-pass)]',
-      badgeBg: 'bg-[var(--status-pass-bg)]',
-      badgeFg: 'text-[var(--status-pass-fg)]',
     };
   }
   if (score >= 50) {
     return {
       stroke: 'var(--gauge-warn)',
       bar: 'bg-[var(--gauge-warn)]',
-      badgeBg: 'bg-[var(--status-warn-bg)]',
-      badgeFg: 'text-[var(--status-warn-fg)]',
     };
   }
   return {
     stroke: 'var(--gauge-fail)',
     bar: 'bg-[var(--gauge-fail)]',
-    badgeBg: 'bg-[var(--status-fail-bg)]',
-    badgeFg: 'text-[var(--status-fail-fg)]',
   };
+}
+
+function getMetricBadgeClass(
+  value: number | undefined,
+  goodMax: number,
+  warnMax: number
+): string {
+  if (value === undefined) {
+    return 'bg-[var(--bg-surface)] text-[var(--text-secondary)]';
+  }
+  if (value <= goodMax) {
+    return 'bg-[var(--status-pass-bg)] text-[var(--status-pass-fg)]';
+  }
+  if (value <= warnMax) {
+    return 'bg-[var(--status-warn-bg)] text-[var(--status-warn-fg)]';
+  }
+  return 'bg-[var(--status-fail-bg)] text-[var(--status-fail-fg)]';
 }
 
 function renderVerdictBadge(result: AuditResult) {
@@ -115,6 +130,9 @@ export function ScoreDashboard({
   selectedCategory,
   onSelectCategory,
   isLoading,
+  isPsiLoading,
+  historyCount,
+  onOpenComparePicker,
   onRescan,
   onAnnounce,
 }: ScoreDashboardProps) {
@@ -132,9 +150,12 @@ export function ScoreDashboard({
     { dateStyle: 'medium', timeStyle: 'short' }
   );
 
+  const hasRedirected =
+    Boolean(result.metadata.finalUrl) &&
+    result.metadata.finalUrl !== result.metadata.target;
+
   return (
     <section aria-labelledby="results-heading" className="space-y-4">
-      {/* Overview Telemetry Card */}
       <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-6">
         <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center min-w-0 flex-1">
@@ -193,6 +214,17 @@ export function ScoreDashboard({
                     Shopify Detected
                   </span>
                 )}
+                {result.metadata.robotsTxt && (
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-xs font-medium ${
+                      result.metadata.robotsTxt.status.startsWith('blocked')
+                        ? 'bg-[var(--status-fail-bg)] text-[var(--status-fail-fg)]'
+                        : 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    robots.txt: {result.metadata.robotsTxt.status.replace('_', ' ')}
+                  </span>
+                )}
               </div>
 
               <div>
@@ -207,6 +239,11 @@ export function ScoreDashboard({
                 >
                   {result.metadata.target}
                 </p>
+                {hasRedirected && (
+                  <p className="font-mono-code mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
+                    Final URL ({result.metadata.redirectCount ?? 0} hop): {result.metadata.finalUrl}
+                  </p>
+                )}
                 {isLongTarget && (
                   <button
                     type="button"
@@ -229,7 +266,18 @@ export function ScoreDashboard({
             </div>
           </div>
 
-          <div className="shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {historyCount > 1 && (
+              <button
+                type="button"
+                data-print-hide="true"
+                onClick={onOpenComparePicker}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-link)]"
+              >
+                <GitCompareArrows className="h-3.5 w-3.5" aria-hidden="true" />
+                Compare
+              </button>
+            )}
             <ExportToolbar
               result={result}
               isLoading={isLoading}
@@ -239,53 +287,164 @@ export function ScoreDashboard({
           </div>
         </div>
 
-        {/* Live PageSpeed Insights Bar / Graceful Partial Notice */}
-        {result.pageSpeed.status === 'ok' && (
-          <div className="mt-5 grid grid-cols-2 gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] p-3 sm:grid-cols-5">
-            <div>
-              <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                Mobile PSI Score
-              </span>
-              <span className="font-mono-code text-sm font-semibold tabular-nums text-[var(--text-primary)]">
-                {result.pageSpeed.performanceScore ?? 'N/A'}/100
-              </span>
-            </div>
-            <div>
-              <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                LCP
-              </span>
-              <span className="font-mono-code text-sm font-semibold tabular-nums text-[var(--text-primary)]">
-                {result.pageSpeed.lcpMs !== undefined ? `${result.pageSpeed.lcpMs} ms` : 'N/A'}
-              </span>
-            </div>
-            <div>
-              <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                CLS
-              </span>
-              <span className="font-mono-code text-sm font-semibold tabular-nums text-[var(--text-primary)]">
-                {result.pageSpeed.cls ?? 'N/A'}
-              </span>
-            </div>
-            <div>
-              <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                FCP
-              </span>
-              <span className="font-mono-code text-sm font-semibold tabular-nums text-[var(--text-primary)]">
-                {result.pageSpeed.fcpMs !== undefined ? `${result.pageSpeed.fcpMs} ms` : 'N/A'}
-              </span>
-            </div>
-            <div>
-              <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                INP
-              </span>
-              <span className="font-mono-code text-sm font-semibold tabular-nums text-[var(--text-primary)]">
-                {result.pageSpeed.inpMs !== undefined ? `${result.pageSpeed.inpMs} ms` : 'N/A'}
-              </span>
-            </div>
+        {/* SPA / Password Warning Banners */}
+        {result.metadata.isLikelySpaShell && (
+          <div className="mt-4 flex items-start gap-2 rounded-lg border border-[var(--status-warn-fg)]/25 bg-[var(--status-warn-bg)] px-3 py-2.5 text-xs text-[var(--status-warn-fg)]">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <p>
+              <span className="font-semibold">Client-Rendered SPA Shell Detected: </span>
+              The server returned a minimal JS mount shell (<code className="font-mono-code">#root / #__next</code>). Pixels and legal links injected purely after client hydration may not appear in static HTML.
+            </p>
           </div>
         )}
 
-        {result.mode === 'url' &&
+        {/* Async PageSpeed Insights Loading State */}
+        {isPsiLoading && (
+          <div
+            aria-busy="true"
+            className="mt-4 flex items-center gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] px-3 py-2.5 text-xs text-[var(--text-secondary)]"
+          >
+            <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[var(--accent-link)]" />
+            Fetching live mobile Google PageSpeed Insights &amp; Core Web Vitals (LCP, CLS, INP, TTFB)...
+          </div>
+        )}
+
+        {/* Live PageSpeed Insights Bar + Thresholds + Opportunities */}
+        {!isPsiLoading && result.pageSpeed.status === 'ok' && (
+          <div className="mt-5 space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[var(--text-primary)]">
+                Live Mobile Lighthouse &amp; Core Web Vitals
+              </span>
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                {result.pageSpeed.cruxOverall && (
+                  <span className="font-mono-code rounded bg-[var(--bg-surface)] px-2 py-0.5 font-medium text-[var(--text-primary)]">
+                    CrUX Field: {result.pageSpeed.cruxOverall}
+                  </span>
+                )}
+                {result.pageSpeed.accessibilityScore !== undefined && (
+                  <span className="font-mono-code rounded bg-[var(--bg-surface)] px-2 py-0.5 font-medium text-[var(--text-primary)]">
+                    A11y: {result.pageSpeed.accessibilityScore}/100
+                  </span>
+                )}
+                {result.pageSpeed.seoScore !== undefined && (
+                  <span className="font-mono-code rounded bg-[var(--bg-surface)] px-2 py-0.5 font-medium text-[var(--text-primary)]">
+                    SEO: {result.pageSpeed.seoScore}/100
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+              <div className="rounded-md bg-[var(--bg-surface)] p-2">
+                <span className="block text-[11px] text-[var(--text-secondary)]">
+                  Mobile Perf
+                </span>
+                <span className="font-mono-code text-sm font-bold tabular-nums text-[var(--text-primary)]">
+                  {result.pageSpeed.performanceScore ?? 'N/A'}/100
+                </span>
+              </div>
+
+              <div
+                className={`rounded-md p-2 ${getMetricBadgeClass(
+                  result.pageSpeed.lcpMs,
+                  2500,
+                  4000
+                )}`}
+              >
+                <span className="block text-[11px] opacity-85">LCP (≤2.5s)</span>
+                <span className="font-mono-code text-sm font-bold tabular-nums">
+                  {result.pageSpeed.lcpMs !== undefined
+                    ? `${(result.pageSpeed.lcpMs / 1000).toFixed(2)}s`
+                    : 'N/A'}
+                </span>
+              </div>
+
+              <div
+                className={`rounded-md p-2 ${getMetricBadgeClass(
+                  result.pageSpeed.cls,
+                  0.1,
+                  0.25
+                )}`}
+              >
+                <span className="block text-[11px] opacity-85">CLS (≤0.1)</span>
+                <span className="font-mono-code text-sm font-bold tabular-nums">
+                  {result.pageSpeed.cls ?? 'N/A'}
+                </span>
+              </div>
+
+              <div
+                className={`rounded-md p-2 ${getMetricBadgeClass(
+                  result.pageSpeed.fcpMs,
+                  1800,
+                  3000
+                )}`}
+              >
+                <span className="block text-[11px] opacity-85">FCP (≤1.8s)</span>
+                <span className="font-mono-code text-sm font-bold tabular-nums">
+                  {result.pageSpeed.fcpMs !== undefined
+                    ? `${(result.pageSpeed.fcpMs / 1000).toFixed(2)}s`
+                    : 'N/A'}
+                </span>
+              </div>
+
+              <div
+                className={`rounded-md p-2 ${getMetricBadgeClass(
+                  result.pageSpeed.ttfbMs,
+                  800,
+                  1800
+                )}`}
+              >
+                <span className="block text-[11px] opacity-85">TTFB (≤0.8s)</span>
+                <span className="font-mono-code text-sm font-bold tabular-nums">
+                  {result.pageSpeed.ttfbMs !== undefined
+                    ? `${result.pageSpeed.ttfbMs} ms`
+                    : 'N/A'}
+                </span>
+              </div>
+
+              <div
+                className={`rounded-md p-2 ${getMetricBadgeClass(
+                  result.pageSpeed.tbtMs,
+                  200,
+                  600
+                )}`}
+              >
+                <span className="block text-[11px] opacity-85">TBT (≤200ms)</span>
+                <span className="font-mono-code text-sm font-bold tabular-nums">
+                  {result.pageSpeed.tbtMs !== undefined
+                    ? `${result.pageSpeed.tbtMs} ms`
+                    : 'N/A'}
+                </span>
+              </div>
+            </div>
+
+            {result.pageSpeed.opportunities &&
+              result.pageSpeed.opportunities.length > 0 && (
+                <div className="border-t border-[var(--border-subtle)] pt-2.5 text-xs">
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    Top Lighthouse Speed Opportunities:
+                  </span>
+                  <ul className="mt-1 flex flex-wrap gap-2">
+                    {result.pageSpeed.opportunities.map((opp) => (
+                      <li
+                        key={opp.id}
+                        className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] text-[var(--text-primary)]"
+                      >
+                        {opp.title}
+                        {opp.savingsMs !== undefined && opp.savingsMs > 0
+                          ? ` (~${opp.savingsMs} ms)`
+                          : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+          </div>
+        )}
+
+        {!isPsiLoading &&
+          result.mode === 'url' &&
           result.pageSpeed.status !== 'ok' &&
           !dismissedPsiNotice && (
             <div className="mt-4 flex items-start justify-between gap-3 rounded-lg border border-[var(--status-warn-fg)]/25 bg-[var(--status-warn-bg)] px-3 py-2.5 text-xs text-[var(--status-warn-fg)]">
@@ -341,7 +500,7 @@ export function ScoreDashboard({
                       {category.label}
                     </span>
                     <span className="block text-[11px] text-[var(--text-secondary)]">
-                      Weight {Math.round(category.weight * 100)}%
+                      Weight {Math.round(category.weight * 100)}% (+{category.weightedContribution} pts)
                     </span>
                   </span>
                 </div>
