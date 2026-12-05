@@ -13,9 +13,16 @@ import { MAX_HTML_BYTES } from '@/lib/validation/audit-request';
 
 export const MAX_REDIRECT_HOPS = 5;
 export const DEFAULT_FETCH_TIMEOUT_MS = 8_000;
+export const MAX_AUX_TEXT_BYTES = 262_144; // 256 KiB for robots.txt / sitemap.xml
 
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
-const ALLOWED_MIME_TYPES = new Set(['text/html', 'application/xhtml+xml']);
+const ALLOWED_HTML_MIME_TYPES = new Set(['text/html', 'application/xhtml+xml']);
+const ALLOWED_TEXT_MIME_TYPES = new Set([
+  'text/plain',
+  'text/xml',
+  'application/xml',
+  'text/html',
+]);
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 
 export class SafeFetchError extends Error {
@@ -31,10 +38,20 @@ export class SafeFetchError extends Error {
 export interface SafeFetchResult {
   html: string;
   finalUrl: string;
+  statusCode: number;
   redirectCount: number;
+  redirectChain: string[];
   htmlBytes: number;
   contentType: string;
+  headers: Record<string, string>;
   fetchDurationMs: number;
+}
+
+export interface SafeTextFetchResult {
+  statusCode: number;
+  text: string;
+  finalUrl: string;
+  contentType: string;
 }
 
 export interface SafeFetchDeps {
@@ -92,7 +109,7 @@ function isAllowedPortForProtocol(protocol: string, port: string): boolean {
   return false;
 }
 
-function parseAndValidateUrl(rawUrl: string): URL {
+export function parseAndValidatePublicUrl(rawUrl: string): URL {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -123,7 +140,8 @@ function parseAndValidateUrl(rawUrl: string): URL {
   if (!isAllowedPortForProtocol(parsed.protocol, parsed.port)) {
     throw new SafeFetchError({
       code: 'SSRF_BLOCKED',
-      message: 'Non-standard ports are blocked. Only default HTTP (80) and HTTPS (443) ports are allowed.',
+      message:
+        'Non-standard ports are blocked. Only default HTTP (80) and HTTPS (443) ports are allowed.',
       httpStatus: 403,
     });
   }
@@ -182,7 +200,6 @@ async function resolveAndValidateTarget(
     });
   }
 
-  // Fail closed if ANY DNS answer resolves to a private or restricted IP
   for (const record of records) {
     if (isBlockedIp(record.address)) {
       throw new SafeFetchError({
@@ -221,6 +238,17 @@ function extractMimeType(rawContentType: string | string[] | undefined): string 
   return headerValue.split(';')[0]?.trim().toLowerCase() ?? '';
 }
 
+function normalizeHeaders(
+  rawHeaders: IncomingMessage['headers']
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(rawHeaders)) {
+    if (value === undefined) continue;
+    result[key.toLowerCase()] = Array.isArray(value) ? value.join(', ') : value;
+  }
+  return result;
+}
+
 function createDecompressStream(
   contentEncoding: string | string[] | undefined
 ): { stream: Transform | null; unsupported: boolean } {
@@ -244,11 +272,11 @@ function createDecompressStream(
   return { stream: null, unsupported: true };
 }
 
-function readBoundedHtmlStream(
+function readBoundedStream(
   res: IncomingMessage,
   maxBodyBytes: number,
   signal: AbortSignal
-): Promise<{ html: string; htmlBytes: number }> {
+): Promise<{ body: string; bytes: number }> {
   return new Promise((resolve, reject) => {
     const encoding = createDecompressStream(res.headers['content-encoding']);
     if (encoding.unsupported) {
@@ -306,7 +334,7 @@ function readBoundedHtmlStream(
         fail(
           new SafeFetchError({
             code: 'PAYLOAD_TOO_LARGE',
-            message: `Page HTML exceeds the ${maxBodyBytes} byte size limit.`,
+            message: `Page payload exceeds the ${maxBodyBytes} byte size limit.`,
             httpStatus: 413,
             details: { maxBytes: maxBodyBytes, actualBytes: decodedBytes },
           })
@@ -352,8 +380,8 @@ function readBoundedHtmlStream(
         cleanup();
         const combined = Buffer.concat(chunks);
         resolve({
-          html: combined.toString('utf8'),
-          htmlBytes: combined.byteLength,
+          body: combined.toString('utf8'),
+          bytes: combined.byteLength,
         });
       });
 
@@ -362,7 +390,7 @@ function readBoundedHtmlStream(
         fail(
           new SafeFetchError({
             code: 'NETWORK_ERROR',
-            message: 'Failed to decompress target HTML response.',
+            message: 'Failed to decompress target response.',
             httpStatus: 502,
           })
         );
@@ -380,8 +408,8 @@ function readBoundedHtmlStream(
       cleanup();
       const combined = Buffer.concat(chunks);
       resolve({
-        html: combined.toString('utf8'),
-        htmlBytes: combined.byteLength,
+        body: combined.toString('utf8'),
+        bytes: combined.byteLength,
       });
     });
 
@@ -390,7 +418,7 @@ function readBoundedHtmlStream(
       fail(
         new SafeFetchError({
           code: 'NETWORK_ERROR',
-          message: 'Connection interrupted while reading target page.',
+          message: 'Connection interrupted while reading target response.',
           httpStatus: 502,
         })
       );
@@ -411,15 +439,28 @@ function readBoundedHtmlStream(
   });
 }
 
+interface SingleRequestPolicy {
+  allowedMimeTypes: Set<string>;
+  allowErrorStatus: boolean;
+  acceptHeader: string;
+  maxBodyBytes: number;
+}
+
 function executeSingleRequest(
   target: ResolvedTarget,
-  deps: Required<
-    Pick<SafeFetchDeps, 'httpRequest' | 'httpsRequest' | 'maxBodyBytes'>
-  >,
+  deps: Required<Pick<SafeFetchDeps, 'httpRequest' | 'httpsRequest'>>,
+  policy: SingleRequestPolicy,
   signal: AbortSignal
 ): Promise<
   | { kind: 'redirect'; location: string }
-  | { kind: 'html'; html: string; htmlBytes: number; contentType: string }
+  | {
+      kind: 'body';
+      body: string;
+      bytes: number;
+      contentType: string;
+      statusCode: number;
+      headers: Record<string, string>;
+    }
 > {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
@@ -443,7 +484,7 @@ function executeSingleRequest(
         Host: target.url.host,
         'User-Agent':
           'AdGuardAuditor/1.0 (+https://github.com/Jeel15patel/adguard-auditor)',
-        Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
+        Accept: policy.acceptHeader,
         'Accept-Encoding': 'gzip, deflate, br',
       },
       signal,
@@ -477,7 +518,7 @@ function executeSingleRequest(
         return;
       }
 
-      if (status >= 400 || status === 0) {
+      if (!policy.allowErrorStatus && (status >= 400 || status === 0)) {
         res.resume();
         reject(
           new SafeFetchError({
@@ -494,12 +535,15 @@ function executeSingleRequest(
       }
 
       const contentType = extractMimeType(res.headers['content-type']);
-      if (!ALLOWED_MIME_TYPES.has(contentType)) {
+      if (
+        !(policy.allowErrorStatus && status >= 400) &&
+        !policy.allowedMimeTypes.has(contentType)
+      ) {
         res.destroy();
         reject(
           new SafeFetchError({
             code: 'UNSUPPORTED_CONTENT_TYPE',
-            message: `Unsupported Content-Type "${contentType || 'unknown'}". Expected text/html or application/xhtml+xml.`,
+            message: `Unsupported Content-Type "${contentType || 'unknown'}".`,
             httpStatus: 422,
             details: { contentType: contentType || 'unknown' },
           })
@@ -511,15 +555,15 @@ function executeSingleRequest(
       const contentLength = Number(
         Array.isArray(contentLengthRaw) ? contentLengthRaw[0] : contentLengthRaw
       );
-      if (Number.isFinite(contentLength) && contentLength > deps.maxBodyBytes) {
+      if (Number.isFinite(contentLength) && contentLength > policy.maxBodyBytes) {
         res.destroy();
         reject(
           new SafeFetchError({
             code: 'PAYLOAD_TOO_LARGE',
-            message: `Page HTML exceeds the ${deps.maxBodyBytes} byte limit.`,
+            message: `Response exceeds the ${policy.maxBodyBytes} byte limit.`,
             httpStatus: 413,
             details: {
-              maxBytes: deps.maxBodyBytes,
+              maxBytes: policy.maxBodyBytes,
               actualBytes: contentLength,
             },
           })
@@ -527,9 +571,30 @@ function executeSingleRequest(
         return;
       }
 
-      readBoundedHtmlStream(res, deps.maxBodyBytes, signal)
-        .then(({ html, htmlBytes }) =>
-          resolve({ kind: 'html', html, htmlBytes, contentType })
+      const headers = normalizeHeaders(res.headers);
+      if (policy.allowErrorStatus && status >= 400) {
+        res.resume();
+        resolve({
+          kind: 'body',
+          body: '',
+          bytes: 0,
+          contentType,
+          statusCode: status,
+          headers,
+        });
+        return;
+      }
+
+      readBoundedStream(res, policy.maxBodyBytes, signal)
+        .then(({ body, bytes }) =>
+          resolve({
+            kind: 'body',
+            body,
+            bytes,
+            contentType,
+            statusCode: status,
+            headers,
+          })
         )
         .catch(reject);
     });
@@ -559,17 +624,23 @@ function executeSingleRequest(
   });
 }
 
-/**
- * Fetches an external HTML page with strict SSRF defenses, DNS pinning,
- * validated manual redirects, content-type enforcement, and zip-bomb caps.
- */
-export async function safeFetchHtml(
+async function runValidatedFetchPipeline(
   rawUrl: string,
-  deps: SafeFetchDeps = {}
-): Promise<SafeFetchResult> {
+  deps: SafeFetchDeps,
+  policy: SingleRequestPolicy
+): Promise<{
+  body: string;
+  bytes: number;
+  finalUrl: string;
+  statusCode: number;
+  redirectCount: number;
+  redirectChain: string[];
+  contentType: string;
+  headers: Record<string, string>;
+  fetchDurationMs: number;
+}> {
   const startedAt = Date.now();
   const timeoutMs = deps.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
-  const maxBodyBytes = deps.maxBodyBytes ?? MAX_HTML_BYTES;
   const maxRedirects = deps.maxRedirects ?? MAX_REDIRECT_HOPS;
   const lookupAll = deps.lookupAll ?? defaultLookupAll;
   const httpRequest =
@@ -583,23 +654,28 @@ export async function safeFetchHtml(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    let currentUrl = parseAndValidateUrl(rawUrl);
+    let currentUrl = parseAndValidatePublicUrl(rawUrl);
+    const redirectChain: string[] = [currentUrl.toString()];
 
     for (let hop = 0; hop <= maxRedirects; hop += 1) {
       const target = await resolveAndValidateTarget(currentUrl, lookupAll);
       const outcome = await executeSingleRequest(
         target,
-        { httpRequest, httpsRequest, maxBodyBytes },
+        { httpRequest, httpsRequest },
+        policy,
         controller.signal
       );
 
-      if (outcome.kind === 'html') {
+      if (outcome.kind === 'body') {
         return {
-          html: outcome.html,
+          body: outcome.body,
+          bytes: outcome.bytes,
           finalUrl: currentUrl.toString(),
+          statusCode: outcome.statusCode,
           redirectCount: hop,
-          htmlBytes: outcome.htmlBytes,
+          redirectChain,
           contentType: outcome.contentType,
+          headers: outcome.headers,
           fetchDurationMs: Date.now() - startedAt,
         };
       }
@@ -623,7 +699,8 @@ export async function safeFetchHtml(
           httpStatus: 502,
         });
       }
-      currentUrl = parseAndValidateUrl(nextUrlStr);
+      currentUrl = parseAndValidatePublicUrl(nextUrlStr);
+      redirectChain.push(currentUrl.toString());
     }
 
     throw new SafeFetchError({
@@ -634,4 +711,59 @@ export async function safeFetchHtml(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Fetches an external HTML page with strict SSRF defenses, DNS pinning,
+ * validated manual redirects, content-type enforcement, and zip-bomb caps.
+ */
+export async function safeFetchHtml(
+  rawUrl: string,
+  deps: SafeFetchDeps = {}
+): Promise<SafeFetchResult> {
+  const res = await runValidatedFetchPipeline(rawUrl, deps, {
+    allowedMimeTypes: ALLOWED_HTML_MIME_TYPES,
+    allowErrorStatus: false,
+    acceptHeader: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
+    maxBodyBytes: deps.maxBodyBytes ?? MAX_HTML_BYTES,
+  });
+
+  return {
+    html: res.body,
+    finalUrl: res.finalUrl,
+    statusCode: res.statusCode,
+    redirectCount: res.redirectCount,
+    redirectChain: res.redirectChain,
+    htmlBytes: res.bytes,
+    contentType: res.contentType,
+    headers: res.headers,
+    fetchDurationMs: res.fetchDurationMs,
+  };
+}
+
+/**
+ * Fetches auxiliary site resources such as /robots.txt or /sitemap.xml
+ * through the exact same SSRF-hardened DNS-pinning pipeline.
+ */
+export async function safeFetchText(
+  rawUrl: string,
+  deps: SafeFetchDeps = {}
+): Promise<SafeTextFetchResult> {
+  const res = await runValidatedFetchPipeline(
+    rawUrl,
+    { timeoutMs: 3_000, ...deps },
+    {
+      allowedMimeTypes: ALLOWED_TEXT_MIME_TYPES,
+      allowErrorStatus: true,
+      acceptHeader: 'text/plain,application/xml,text/xml;q=0.9,*/*;q=0.1',
+      maxBodyBytes: deps.maxBodyBytes ?? MAX_AUX_TEXT_BYTES,
+    }
+  );
+
+  return {
+    statusCode: res.statusCode,
+    text: res.body,
+    finalUrl: res.finalUrl,
+    contentType: res.contentType,
+  };
 }

@@ -1,7 +1,8 @@
 import type { CheerioAPI } from 'cheerio';
 
+import type { ConsentExtractionResult } from '@/lib/auditor/extractors/consent';
 import { createAuditCheck } from '@/lib/auditor/scoring';
-import type { AuditCheck } from '@/lib/types/audit';
+import type { AuditCheck, FixSnippet } from '@/lib/types/audit';
 
 interface AnchorLinkInfo {
   href: string;
@@ -42,6 +43,7 @@ function evaluateLegalLinkCheck(params: {
   warnSummary: string;
   failSummary: string;
   remediation: string;
+  fixSnippet: FixSnippet;
 }): AuditCheck {
   const matchingClickable = params.anchors.filter(
     (a) =>
@@ -77,9 +79,12 @@ function evaluateLegalLinkCheck(params: {
       summary: params.warnSummary,
       evidence:
         unlinkedAnchors.length > 0
-          ? unlinkedAnchors.map((a) => `Non-clickable anchor "${a.text}" (href="${a.href || 'empty'}")`)
+          ? unlinkedAnchors.map(
+              (a) => `Non-clickable anchor "${a.text}" (href="${a.href || 'empty'}")`
+            )
           : ['Policy keyword found in body text without a clickable <a href> destination.'],
       remediation: params.remediation,
+      fixSnippet: params.fixSnippet,
     });
   }
 
@@ -92,6 +97,7 @@ function evaluateLegalLinkCheck(params: {
     summary: params.failSummary,
     evidence: ['No matching footer or policy link detected.'],
     remediation: params.remediation,
+    fixSnippet: params.fixSnippet,
   });
 }
 
@@ -119,45 +125,83 @@ const BORDERLINE_CLAIM_PATTERNS: readonly { label: string; regex: RegExp }[] = [
     label: 'Absolute performance claim',
     regex: /\b(?:100%\s*(?:risk[- ]free\s*cure|proven\s*to\s*work\s*for\s*everyone)|instant\s*results\s*guaranteed)\b/i,
   },
+  {
+    label: 'Meta Personal Attributes framing (2nd-person health/debt/status)',
+    regex: /\b(?:are\s+you\s+(?:struggling\s+with|suffering\s+from|tired\s+of\s+your\s+(?:acne|weight|debt|hair\s*loss|back\s*pain))|do\s+you\s+suffer\s+from\s+(?:diabetes|depression|debt|hair\s*loss))\b/i,
+  },
 ];
+
+export interface ComplianceEvaluationContext {
+  hasTrackingPixels: boolean;
+  consent: ConsentExtractionResult;
+  isPasswordProtected: boolean;
+}
 
 export function evaluateCompliancePillar(
   $: CheerioAPI,
-  hasTrackingPixels: boolean
+  contextOrHasPixels: boolean | ComplianceEvaluationContext
 ): AuditCheck[] {
+  const ctx: ComplianceEvaluationContext =
+    typeof contextOrHasPixels === 'boolean'
+      ? {
+          hasTrackingPixels: contextOrHasPixels,
+          consent: {
+            hasConsentModeDefault: false,
+            hasV2Params: false,
+            defaultsToDenied: false,
+            consentBeforeTags: false,
+            hasShopifyCustomerPrivacy: false,
+            detectedCmps: [],
+            hasCookieBannerDom: false,
+            signals: [],
+          },
+          isPasswordProtected: false,
+        }
+      : contextOrHasPixels;
+
   const anchors = collectAnchors($);
   const visibleText = extractVisibleText($);
 
-  // 1. Privacy Policy (24 pts)
+  // 1. Privacy Policy (22 pts)
   const privacyCheck = evaluateLegalLinkCheck({
     id: 'compliance.privacy_policy',
     title: 'Privacy Policy Link Present',
-    maxPoints: 24,
+    maxPoints: 22,
     anchors,
     visibleText,
-    hrefPattern: /privacy(?:[-_]?policy)?|\/policies\/privacy/i,
-    textPattern: /\b(?:privacy\s*policy|privacy\s*notice|your\s*privacy\s*choices)\b/i,
+    hrefPattern: /privacy(?:[-_]?policy)?|\/policies\/privacy|datenschutz/i,
+    textPattern: /\b(?:privacy\s*policy|privacy\s*notice|your\s*privacy\s*choices|datenschutz)\b/i,
     passSummary: 'Clickable Privacy Policy link found for ad-platform compliance.',
     warnSummary: 'Privacy policy is mentioned in text or empty "#" link, but lacks a real URL.',
     failSummary: 'No Privacy Policy link found; Meta & Google Ads routinely reject pages without one.',
     remediation:
       'Add a clickable <a href="/policies/privacy-policy">Privacy Policy</a> link in your global footer.',
+    fixSnippet: {
+      label: 'Global Footer Policy Links',
+      language: 'html',
+      code: `<footer aria-label="Legal & Store Policies">\n  <a href="/policies/privacy-policy">Privacy Policy</a>\n  <a href="/policies/terms-of-service">Terms of Service</a>\n  <a href="/policies/refund-policy">Refund &amp; Shipping Policy</a>\n  <a href="/pages/contact">Contact Us</a>\n</footer>`,
+    },
   });
 
-  // 2. Terms of Service (18 pts)
+  // 2. Terms of Service (16 pts)
   const termsCheck = evaluateLegalLinkCheck({
     id: 'compliance.terms_of_service',
     title: 'Terms of Service Link Present',
-    maxPoints: 18,
+    maxPoints: 16,
     anchors,
     visibleText,
-    hrefPattern: /terms(?:[-_]?of[-_]?(?:service|use))?|\/policies\/terms|\btos\b/i,
+    hrefPattern: /terms(?:[-_]?of[-_]?(?:service|use))?|\/policies\/terms|\btos\b|\bagb\b/i,
     textPattern: /\b(?:terms\s*(?:of\s*service|of\s*use|&\s*conditions|and\s*conditions))\b/i,
     passSummary: 'Clickable Terms of Service / Conditions link verified.',
     warnSummary: 'Terms text found without a valid clickable destination URL.',
     failSummary: 'No Terms of Service link detected on the landing page.',
     remediation:
       'Link your Terms of Service page (e.g. /policies/terms-of-service) visibly in the footer.',
+    fixSnippet: {
+      label: 'Terms of Service Footer Link',
+      language: 'html',
+      code: `<a href="/policies/terms-of-service">Terms of Service</a>`,
+    },
   });
 
   // 3. Refund / Shipping / Cancellation Policy (16 pts)
@@ -174,16 +218,21 @@ export function evaluateCompliancePillar(
     failSummary: 'Missing Refund, Return, or Shipping policy link required for commercial/Shopify ads.',
     remediation:
       'Publish and link your Refund & Shipping policy (e.g. /policies/refund-policy) in the footer.',
+    fixSnippet: {
+      label: 'Refund & Shipping Footer Links',
+      language: 'html',
+      code: `<a href="/policies/refund-policy">Refund Policy</a>\n<a href="/policies/shipping-policy">Shipping Policy</a>`,
+    },
   });
 
   // 4. Verifiable Contact & Business Identity (16 pts)
   const contactAnchors = anchors.filter(
     (a) =>
       a.isClickable &&
-      (/\/contact|contact[-_]?us|support/i.test(a.href) ||
+      (/\/contact|contact[-_]?us|support|impressum/i.test(a.href) ||
         /^mailto:/i.test(a.href) ||
         /^tel:/i.test(a.href) ||
-        /\bcontact\s*us\b/i.test(a.text))
+        /\b(?:contact\s*us|impressum)\b/i.test(a.text))
   );
   const hasFooterAddressOrEmail =
     /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(visibleText) ||
@@ -201,7 +250,7 @@ export function evaluateCompliancePillar(
         evidence: contactAnchors
           .slice(0, 3)
           .map((a) => `<a href="${a.href}">${a.text || a.href}</a>`),
-        remediation: 'Keep at least two verifiable contact channels (email + contact page or address).',
+        remediation: 'Keep physical business address, domain email, and contact link aligned with Google Merchant Center.',
       });
     }
 
@@ -216,6 +265,11 @@ export function evaluateCompliancePillar(
         evidence: ['Plain-text email or contact phrase found without clickable <a> link.'],
         remediation:
           'Add a clickable Contact page link and mailto:/tel: anchor in the page footer.',
+        fixSnippet: {
+          label: 'Google Merchant Center Trust Footer',
+          language: 'html',
+          code: `<p>Your Brand LLC · 123 Commerce St, Austin, TX · <a href="mailto:support@yourdomain.com">support@yourdomain.com</a> · <a href="/pages/contact">Contact Us</a></p>`,
+        },
       });
     }
 
@@ -225,15 +279,23 @@ export function evaluateCompliancePillar(
       title: 'Verifiable Contact & Business Identity',
       status: 'fail',
       maxPoints: 16,
-      summary: 'No Contact Us link, support email, or phone link detected.',
+      summary: 'No Contact Us link, support email, or phone link detected (high GMC Misrepresentation risk).',
       evidence: ['No /contact, mailto:, or tel: links found.'],
       remediation:
-        'Add a dedicated Contact page link and business support email to pass ad trust reviews.',
+        'Add a dedicated Contact page link, physical business address, and domain support email.',
+      fixSnippet: {
+        label: 'Google Merchant Center Trust Footer',
+        language: 'html',
+        code: `<p>Your Brand LLC · 123 Commerce St, Austin, TX · <a href="mailto:support@yourdomain.com">support@yourdomain.com</a> · <a href="/pages/contact">Contact Us</a></p>`,
+      },
     });
   })();
 
-  // 5. Prohibited & Risky Ad Claims Scanner (16 pts)
+  // 5. Prohibited Claims, Meta Personal Attributes & Storefront Lock (18 pts)
   const severeMatches: string[] = [];
+  if (ctx.isPasswordProtected) {
+    severeMatches.push('Storefront password gate detected (form[action="/password"]) — ads will be rejected');
+  }
   for (const rule of SEVERE_PROHIBITED_CLAIM_PATTERNS) {
     const match = visibleText.match(rule.regex);
     if (match?.[0]) {
@@ -254,13 +316,15 @@ export function evaluateCompliancePillar(
       return createAuditCheck({
         id: 'compliance.no_prohibited_claims',
         category: 'compliance',
-        title: 'No Prohibited or Deceptive Ad Claims',
+        title: 'No Prohibited Claims or Storefront Locks',
         status: 'fail',
-        maxPoints: 16,
-        summary: 'Detected high-risk medical, income, or deceptive urgency copy likely to trigger ad rejection.',
+        maxPoints: 18,
+        summary: ctx.isPasswordProtected
+          ? 'Storefront is behind a password gate or contains prohibited medical/income claims.'
+          : 'Detected high-risk medical, income, or deceptive copy triggers likely to cause ad rejection.',
         evidence: [...severeMatches, ...borderlineMatches],
         remediation:
-          'Rewrite exaggerated or guaranteed-outcome claims into verifiable, policy-compliant product benefits.',
+          'Disable any storefront password gate before launching ads and rephrase exaggerated claims into verifiable benefit copy.',
       });
     }
 
@@ -268,90 +332,124 @@ export function evaluateCompliancePillar(
       return createAuditCheck({
         id: 'compliance.no_prohibited_claims',
         category: 'compliance',
-        title: 'No Prohibited or Deceptive Ad Claims',
+        title: 'No Prohibited Claims or Storefront Locks',
         status: 'warn',
-        maxPoints: 16,
-        summary: 'Found borderline urgency/superlative copy that may trigger manual ad review.',
+        maxPoints: 18,
+        summary: 'Found borderline urgency or Meta Personal Attributes framing ("Are you struggling with...").',
         evidence: borderlineMatches,
         remediation:
-          'Soften absolute or countdown urgency phrasing unless backed by a real, verifiable promotion.',
+          'Replace second-person personal attribute questions with neutral product-benefit headlines.',
       });
     }
 
     return createAuditCheck({
       id: 'compliance.no_prohibited_claims',
       category: 'compliance',
-      title: 'No Prohibited or Deceptive Ad Claims',
+      title: 'No Prohibited Claims or Storefront Locks',
       status: 'pass',
-      maxPoints: 16,
-      summary: 'No prohibited medical, income-guarantee, or deceptive scam phrases detected.',
-      evidence: ['Copy scan clean across Meta & Google Ads policy heuristics.'],
-      remediation: 'Continue reviewing ad copy alongside landing-page headlines for consistency.',
+      maxPoints: 18,
+      summary: 'No prohibited medical, income-guarantee, personal-attribute, or password-lock issues found.',
+      evidence: ['Copy & access scan clean across Meta & Google Ads policy heuristics.'],
+      remediation: 'Continue aligning landing page headlines with ad creative claims.',
     });
   })();
 
-  // 6. Consent Mode v2 & Cookie Disclosure (10 pts)
-  const scriptBundleText = $('script')
-    .map((_idx, el) => `${$(el).attr('src') ?? ''}\n${$(el).html() ?? ''}`)
-    .get()
-    .join('\n');
-
-  const consentSignals: string[] = [];
-  if (/gtag\(\s*['"]consent['"]\s*,\s*['"]default['"]/i.test(scriptBundleText)) {
-    consentSignals.push("Google Consent Mode v2 (gtag('consent', 'default')) detected");
-  }
-  if (/Shopify\.customerPrivacy/i.test(scriptBundleText)) {
-    consentSignals.push('Shopify Customer Privacy API detected');
-  }
-  if (
-    /(?:onetrust|optanon|cookiebot|cookieyes|termly|iubenda|pandectes|complianz)/i.test(
-      scriptBundleText
-    )
-  ) {
-    consentSignals.push('Consent Management Platform (CMP) script detected');
-  }
-  if (
-    $('[id*="cookie" i], [class*="cookie" i], [id*="consent" i], [class*="consent" i]').length > 0 ||
-    /\b(?:cookie\s*(?:preferences|settings|consent|policy)|accept\s*(?:all\s*)?cookies)\b/i.test(
-      visibleText
-    )
-  ) {
-    consentSignals.push('Cookie consent banner / preferences control detected');
-  }
+  // 6. Consent Mode v2 & Cookie Disclosure (12 pts)
+  const consentV2Snippet: FixSnippet = {
+    label: 'Google Consent Mode v2 Default (Place Before GTM/gtag)',
+    language: 'html',
+    code: `<script>\n  window.dataLayer = window.dataLayer || [];\n  function gtag(){dataLayer.push(arguments);}\n  gtag('consent', 'default', {\n    ad_storage: 'denied',\n    analytics_storage: 'denied',\n    ad_user_data: 'denied',\n    ad_personalization: 'denied',\n    wait_for_update: 500\n  });\n</script>`,
+  };
 
   const hasPrivacyLink = privacyCheck.status === 'pass';
+  const hasAnyConsentSignal =
+    ctx.consent.hasConsentModeDefault ||
+    ctx.consent.hasShopifyCustomerPrivacy ||
+    ctx.consent.detectedCmps.length > 0 ||
+    ctx.consent.hasCookieBannerDom;
+
+  // Also preserve legacy rawHtml signal check if caller passed boolean directly without consent extractor
+  const rawHtml = $.html();
+  const legacyConsentMatch =
+    typeof contextOrHasPixels === 'boolean' &&
+    (/gtag\(\s*['"]consent['"]\s*,\s*['"]default['"]/i.test(rawHtml) ||
+      /Shopify\.customerPrivacy/i.test(rawHtml) ||
+      /(?:onetrust|optanon|cookiebot|cookieyes|termly|iubenda|pandectes|complianz)/i.test(
+        rawHtml
+      ) ||
+      $('[id*="cookie" i], [class*="cookie" i], [id*="consent" i], [class*="consent" i]').length > 0);
 
   const consentCheck = (() => {
-    if (consentSignals.length > 0 || (!hasTrackingPixels && hasPrivacyLink)) {
+    if (legacyConsentMatch) {
       return createAuditCheck({
         id: 'compliance.consent_disclosure',
         category: 'compliance',
         title: 'Consent Mode v2 & Cookie Disclosure',
         status: 'pass',
-        maxPoints: 10,
-        summary:
-          consentSignals.length > 0
-            ? 'Consent banner, CMP, or Google Consent Mode v2 signal detected.'
-            : 'No tracking pixels fired and Privacy Policy link is present.',
-        evidence:
-          consentSignals.length > 0
-            ? consentSignals
-            : ['Zero ad/analytics pixels detected alongside valid Privacy Policy.'],
-        remediation: 'Ensure Consent Mode v2 defaults align with EEA/UK regional requirements.',
+        maxPoints: 12,
+        summary: 'Consent banner, CMP, or Google Consent Mode signal detected.',
+        evidence: ['Consent / privacy signal detected in document.'],
+        remediation: 'Ensure Consent Mode v2 includes ad_user_data and ad_personalization.',
       });
     }
 
-    if (hasTrackingPixels && hasPrivacyLink) {
+    if (
+      (ctx.consent.hasConsentModeDefault &&
+        ctx.consent.hasV2Params &&
+        ctx.consent.consentBeforeTags) ||
+      ctx.consent.hasShopifyCustomerPrivacy ||
+      ctx.consent.detectedCmps.length > 0 ||
+      (!ctx.hasTrackingPixels && hasPrivacyLink)
+    ) {
+      return createAuditCheck({
+        id: 'compliance.consent_disclosure',
+        category: 'compliance',
+        title: 'Consent Mode v2 & Cookie Disclosure',
+        status: 'pass',
+        maxPoints: 12,
+        summary: hasAnyConsentSignal
+          ? 'Consent Mode v2, Shopify Customer Privacy, or CMP integration detected.'
+          : 'No tracking pixels fired and Privacy Policy link is present.',
+        evidence:
+          ctx.consent.signals.length > 0
+            ? ctx.consent.signals
+            : ['Zero ad/analytics pixels detected alongside valid Privacy Policy.'],
+        remediation: 'Verify EEA/UK consent defaults in GTM Preview (gcs / gcd parameters).',
+      });
+    }
+
+    if (ctx.consent.hasConsentModeDefault && (!ctx.consent.hasV2Params || !ctx.consent.consentBeforeTags)) {
       return createAuditCheck({
         id: 'compliance.consent_disclosure',
         category: 'compliance',
         title: 'Consent Mode v2 & Cookie Disclosure',
         status: 'warn',
-        maxPoints: 10,
-        summary: 'Tracking pixels fire with a Privacy Policy, but no CMP or Consent Mode v2 signal was found.',
-        evidence: ['Pixels present without Consent Mode v2 or CMP banner markup.'],
+        maxPoints: 12,
+        summary: !ctx.consent.consentBeforeTags
+          ? "gtag('consent', 'default') appears AFTER gtag('config') or GTM initialization."
+          : 'Consent Mode v1 detected, but v2 parameters (ad_user_data, ad_personalization) are missing.',
+        evidence: ctx.consent.signals,
         remediation:
-          "Add Google Consent Mode v2 defaults (`gtag('consent', 'default', ...)`) or a Shopify/CMP cookie banner.",
+          'Move Consent Mode v2 default snippet above GTM/gtag and include ad_user_data and ad_personalization.',
+        fixSnippet: consentV2Snippet,
+      });
+    }
+
+    if (ctx.hasTrackingPixels && (hasAnyConsentSignal || hasPrivacyLink)) {
+      return createAuditCheck({
+        id: 'compliance.consent_disclosure',
+        category: 'compliance',
+        title: 'Consent Mode v2 & Cookie Disclosure',
+        status: 'warn',
+        maxPoints: 12,
+        summary: 'Tracking pixels fire with a Privacy Policy, but Google Consent Mode v2 / CMP signals are incomplete.',
+        evidence:
+          ctx.consent.signals.length > 0
+            ? ctx.consent.signals
+            : ['Pixels present without Consent Mode v2 or CMP banner markup.'],
+        remediation:
+          'Configure Google Consent Mode v2 defaults before GTM/gtag and connect a CMP.',
+        fixSnippet: consentV2Snippet,
       });
     }
 
@@ -360,11 +458,12 @@ export function evaluateCompliancePillar(
       category: 'compliance',
       title: 'Consent Mode v2 & Cookie Disclosure',
       status: 'fail',
-      maxPoints: 10,
+      maxPoints: 12,
       summary: 'Tracking pixels fire without a Privacy Policy or cookie consent disclosure.',
       evidence: ['Missing both Privacy Policy link and CMP / Consent Mode v2 setup.'],
       remediation:
         'Implement a cookie consent banner with Consent Mode v2 and link a valid Privacy Policy.',
+      fixSnippet: consentV2Snippet,
     });
   })();
 

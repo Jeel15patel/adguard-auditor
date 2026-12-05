@@ -5,6 +5,7 @@ import type {
   AuditGrade,
   AuditVerdict,
   CategoryScore,
+  FixSnippet,
 } from '@/lib/types/audit';
 
 export const CATEGORY_DEFINITIONS: Record<
@@ -26,6 +27,7 @@ export interface CreateCheckInput {
   summary: string;
   evidence: string[];
   remediation: string;
+  fixSnippet?: FixSnippet;
 }
 
 export function createAuditCheck(input: CreateCheckInput): AuditCheck {

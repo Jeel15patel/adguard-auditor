@@ -19,15 +19,31 @@ export const COMPLIANT_SHOPIFY_DTC_PRESET: AuditPreset = {
   <meta property="og:title" content="Aura Botanicals Vitamin C Barrier Serum" />
   <meta property="og:description" content="Daily brightening hydration backed by our 30-day customer satisfaction guarantee." />
   <meta property="og:image" content="https://cdn.shopify.com/s/files/1/0001/serum-og.jpg" />
+  <meta property="og:site_name" content="Aura Botanicals" />
+  <meta name="twitter:card" content="summary_large_image" />
   <meta name="robots" content="index, follow" />
   <link rel="stylesheet" href="https://cdn.shopify.com/s/files/1/0001/theme.css" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "Product",
+    "name": "Aura Botanicals Vitamin C Barrier Serum",
+    "image": "https://cdn.shopify.com/s/files/1/0001/serum-og.jpg",
+    "offers": {
+      "@type": "Offer",
+      "price": "38.00",
+      "priceCurrency": "USD",
+      "availability": "https://schema.org/InStock"
+    }
+  }
+  </script>
   <script>
     window.Shopify = window.Shopify || {};
     Shopify.shop = "aura-botanicals.myshopify.com";
     Shopify.customerPrivacy = { userCanBeTracked: () => true };
     window.dataLayer = window.dataLayer || [];
     function gtag(){dataLayer.push(arguments);}
-    gtag('consent', 'default', { ad_storage: 'denied', analytics_storage: 'denied' });
+    gtag('consent', 'default', { ad_storage: 'denied', analytics_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied' });
     gtag('config', 'G-9XK2LMN123');
     (function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':new Date().getTime(),event:'gtm.js'});})(window,document,'script','dataLayer','GTM-K7M9P2Q');
     !function(f,b,e,v,n,t,s){if(f.fbq)return;}(window,document,'script','https://connect.facebook.net/en_US/fbevents.js');

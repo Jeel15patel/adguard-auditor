@@ -1,9 +1,18 @@
 import { NextResponse } from 'next/server';
 
 import { runAudit } from '@/lib/auditor';
+import { analyzeRobotsTxt } from '@/lib/auditor/extractors/assets';
 import { fetchPageSpeedInsights } from '@/lib/integrations/pagespeed';
-import { SafeFetchError, safeFetchHtml } from '@/lib/security/safe-fetch';
-import type { AuditApiResponse, AuditError } from '@/lib/types/audit';
+import {
+  SafeFetchError,
+  safeFetchHtml,
+  safeFetchText,
+} from '@/lib/security/safe-fetch';
+import type {
+  AuditApiResponse,
+  AuditError,
+  RobotsTxtSummary,
+} from '@/lib/types/audit';
 import {
   AuditRequestSchema,
   formatZodFieldErrors,
@@ -15,6 +24,7 @@ const MAX_REQUEST_BODY_BYTES = MAX_HTML_BYTES + 256 * 1024;
 
 export interface AuditRouteDeps {
   fetchHtml?: typeof safeFetchHtml;
+  fetchText?: typeof safeFetchText;
   fetchPageSpeed?: typeof fetchPageSpeedInsights;
 }
 
@@ -31,14 +41,20 @@ async function readBoundedJsonBody(
   const contentLengthRaw = request.headers.get('content-length');
   if (contentLengthRaw !== null) {
     const contentLength = Number(contentLengthRaw);
-    if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BODY_BYTES) {
+    if (
+      Number.isFinite(contentLength) &&
+      contentLength > MAX_REQUEST_BODY_BYTES
+    ) {
       return {
         ok: false,
         error: {
           code: 'PAYLOAD_TOO_LARGE',
           message: `Request body exceeds maximum allowed size of ${MAX_REQUEST_BODY_BYTES} bytes.`,
           httpStatus: 413,
-          details: { maxBytes: MAX_REQUEST_BODY_BYTES, actualBytes: contentLength },
+          details: {
+            maxBytes: MAX_REQUEST_BODY_BYTES,
+            actualBytes: contentLength,
+          },
         },
       };
     }
@@ -63,7 +79,10 @@ async function readBoundedJsonBody(
               code: 'PAYLOAD_TOO_LARGE',
               message: `Request body exceeds maximum allowed size of ${MAX_REQUEST_BODY_BYTES} bytes.`,
               httpStatus: 413,
-              details: { maxBytes: MAX_REQUEST_BODY_BYTES, actualBytes: totalBytes },
+              details: {
+                maxBytes: MAX_REQUEST_BODY_BYTES,
+                actualBytes: totalBytes,
+              },
             },
           };
         }
@@ -103,6 +122,7 @@ async function readBoundedJsonBody(
 
 export function createAuditPostHandler(deps: AuditRouteDeps = {}) {
   const fetchHtmlFn = deps.fetchHtml ?? safeFetchHtml;
+  const fetchTextFn = deps.fetchText ?? safeFetchText;
   const fetchPageSpeedFn = deps.fetchPageSpeed ?? fetchPageSpeedInsights;
 
   return async function POST(
@@ -139,12 +159,28 @@ export function createAuditPostHandler(deps: AuditRouteDeps = {}) {
 
     try {
       const fetched = await fetchHtmlFn(input.url);
+
+      let robotsTxt: RobotsTxtSummary | undefined;
+      let sitemapDetected = false;
+      try {
+        const robotsUrl = new URL('/robots.txt', fetched.finalUrl).toString();
+        const robotsRes = await fetchTextFn(robotsUrl);
+        const analyzed = analyzeRobotsTxt(robotsRes.statusCode, robotsRes.text);
+        robotsTxt = analyzed.summary;
+        sitemapDetected = analyzed.sitemapDetected;
+      } catch {
+        robotsTxt = {
+          status: 'error',
+          details: 'robots.txt could not be fetched.',
+        };
+      }
+
       const shouldFetchPsi = input.options?.includePageSpeed !== false;
       const pageSpeed = shouldFetchPsi
         ? await fetchPageSpeedFn(fetched.finalUrl)
         : {
             status: 'skipped' as const,
-            reason: 'PageSpeed Insights disabled in request options.',
+            reason: 'PageSpeed Insights deferred to asynchronous fetch.',
           };
 
       const result = runAudit({
@@ -152,7 +188,12 @@ export function createAuditPostHandler(deps: AuditRouteDeps = {}) {
         html: fetched.html,
         target: input.url,
         finalUrl: fetched.finalUrl,
+        httpStatus: fetched.statusCode,
         redirectCount: fetched.redirectCount,
+        redirectChain: fetched.redirectChain,
+        headers: fetched.headers,
+        robotsTxt,
+        sitemapDetected,
         htmlBytes: fetched.htmlBytes,
         pageSpeed,
         presetId: input.options?.presetId,

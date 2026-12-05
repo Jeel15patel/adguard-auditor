@@ -1,10 +1,21 @@
 import type { CheerioAPI } from 'cheerio';
 
+import type { AssetExtractionResult } from '@/lib/auditor/extractors/assets';
 import { createAuditCheck } from '@/lib/auditor/scoring';
-import type { AuditCheck } from '@/lib/types/audit';
+import type { AuditCheck, SecurityHeadersSummary } from '@/lib/types/audit';
 
-export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
-  // 1. HTML lang attribute (16 pts)
+export interface PerformanceEvaluationContext {
+  assets?: AssetExtractionResult;
+  securityHeaders?: SecurityHeadersSummary;
+  redirectCount?: number;
+  targetUrl?: string;
+}
+
+export function evaluatePerformancePillar(
+  $: CheerioAPI,
+  ctx: PerformanceEvaluationContext = {}
+): AuditCheck[] {
+  // 1. HTML lang attribute (14 pts)
   const langAttr = ($('html').attr('lang') ?? '').trim();
   const hasHtmlTag = $('html').length > 0;
   const htmlLangCheck = (() => {
@@ -14,7 +25,7 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
         category: 'performance',
         title: 'HTML Language Attribute',
         status: 'pass',
-        maxPoints: 16,
+        maxPoints: 14,
         summary: `Valid document language attribute detected (lang="${langAttr}").`,
         evidence: [`<html lang="${langAttr}">`],
         remediation: 'No action needed.',
@@ -27,7 +38,7 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
         category: 'performance',
         title: 'HTML Language Attribute',
         status: 'warn',
-        maxPoints: 16,
+        maxPoints: 14,
         summary: `Document lang="${langAttr}" does not match standard BCP-47 language codes.`,
         evidence: [`<html lang="${langAttr}">`],
         remediation: 'Set a standard BCP-47 lang attribute such as lang="en" or lang="en-US".',
@@ -39,14 +50,14 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
       category: 'performance',
       title: 'HTML Language Attribute',
       status: 'fail',
-      maxPoints: 16,
+      maxPoints: 14,
       summary: 'Missing lang attribute on <html> element (required for screen readers).',
       evidence: ['<html> element is missing a lang attribute.'],
       remediation: 'Add lang="en" (or your store locale) to the root <html> element.',
     });
   })();
 
-  // 2. Image Alt Text Coverage (22 pts)
+  // 2. Image Alt Text Coverage (20 pts)
   const images = $('img').toArray();
   const missingAltImages = images.filter((img) => $(img).attr('alt') === undefined);
   const altCheck = (() => {
@@ -56,7 +67,7 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
         category: 'performance',
         title: 'Image Alt Attribute Coverage',
         status: 'pass',
-        maxPoints: 22,
+        maxPoints: 20,
         summary: 'No <img> elements missing alt attributes (0 images on page).',
         evidence: ['0 <img> elements inspected.'],
         remediation: 'Ensure any added product images include descriptive alt text.',
@@ -72,7 +83,7 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
         category: 'performance',
         title: 'Image Alt Attribute Coverage',
         status: 'pass',
-        maxPoints: 22,
+        maxPoints: 20,
         summary: `All ${images.length} image(s) include an alt attribute (100% coverage).`,
         evidence: [`${withAlt}/${images.length} images have alt attributes.`],
         remediation: 'Use alt="" strictly for purely decorative icons.',
@@ -89,7 +100,7 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
         category: 'performance',
         title: 'Image Alt Attribute Coverage',
         status: 'warn',
-        maxPoints: 22,
+        maxPoints: 20,
         summary: `${withAlt}/${images.length} images (${Math.round(ratio)}%) have alt attributes.`,
         evidence: sampleEvidence,
         remediation: 'Add descriptive alt attributes to all remaining product and hero images.',
@@ -101,7 +112,7 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
       category: 'performance',
       title: 'Image Alt Attribute Coverage',
       status: 'fail',
-      maxPoints: 22,
+      maxPoints: 20,
       summary: `Only ${withAlt}/${images.length} images (${Math.round(ratio)}%) have alt attributes.`,
       evidence: sampleEvidence,
       remediation:
@@ -109,28 +120,36 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
     });
   })();
 
-  // 3. Render-Blocking Scripts in <head> (20 pts)
+  // 3. Render-Blocking Head Scripts & Stylesheets (20 pts)
   const blockingScripts: string[] = [];
-  $('head script[src]').each((_idx, el) => {
-    const src = ($(el).attr('src') ?? '').trim();
-    const hasAsync = $(el).attr('async') !== undefined;
-    const hasDefer = $(el).attr('defer') !== undefined;
-    const isModule = ($(el).attr('type') ?? '').trim().toLowerCase() === 'module';
-    if (!hasAsync && !hasDefer && !isModule) {
-      blockingScripts.push(`<script src="${src}">`);
-    }
-  });
+  if (ctx.assets) {
+    blockingScripts.push(...ctx.assets.blockingHeadScripts);
+  } else {
+    $('head script[src]').each((_idx, el) => {
+      const src = ($(el).attr('src') ?? '').trim();
+      const hasAsync = $(el).attr('async') !== undefined;
+      const hasDefer = $(el).attr('defer') !== undefined;
+      const isModule = ($(el).attr('type') ?? '').trim().toLowerCase() === 'module';
+      if (!hasAsync && !hasDefer && !isModule) {
+        blockingScripts.push(`<script src="${src}">`);
+      }
+    });
+  }
+  const blockingCssCount = ctx.assets?.blockingStylesheets.length ?? 0;
 
   const blockingCheck = (() => {
-    if (blockingScripts.length === 0) {
+    if (blockingScripts.length === 0 && blockingCssCount <= 4) {
       return createAuditCheck({
         id: 'performance.render_blocking_scripts',
         category: 'performance',
-        title: 'Non-Blocking Head Scripts',
+        title: 'Non-Blocking Head Scripts & Assets',
         status: 'pass',
         maxPoints: 20,
         summary: 'Zero render-blocking external scripts found inside <head>.',
-        evidence: ['All external <head> scripts use async, defer, or type="module".'],
+        evidence: [
+          'All external <head> scripts use async, defer, or type="module".',
+          ...(blockingCssCount > 0 ? [`${blockingCssCount} render-blocking stylesheet(s) in <head>`] : []),
+        ],
         remediation: 'Keep third-party pixels and app scripts asynchronous to protect LCP/FCP.',
       });
     }
@@ -139,25 +158,41 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
       return createAuditCheck({
         id: 'performance.render_blocking_scripts',
         category: 'performance',
-        title: 'Non-Blocking Head Scripts',
+        title: 'Non-Blocking Head Scripts & Assets',
         status: 'warn',
         maxPoints: 20,
-        summary: `Found ${blockingScripts.length} render-blocking external script(s) in <head>.`,
-        evidence: blockingScripts,
+        summary:
+          blockingScripts.length > 0
+            ? `Found ${blockingScripts.length} render-blocking external script(s) in <head>.`
+            : `Found ${blockingCssCount} blocking stylesheets in <head>; consider inlining critical CSS.`,
+        evidence: [
+          ...blockingScripts,
+          ...(blockingCssCount > 4 ? [`${blockingCssCount} external stylesheets in <head>`] : []),
+        ],
         remediation: 'Add async or defer attributes to non-critical <head> scripts.',
+        fixSnippet: {
+          label: 'Non-Blocking Script Loading',
+          language: 'html',
+          code: `<script defer src="https://cdn.example.com/your-script.js"></script>`,
+        },
       });
     }
 
     return createAuditCheck({
       id: 'performance.render_blocking_scripts',
       category: 'performance',
-      title: 'Non-Blocking Head Scripts',
+      title: 'Non-Blocking Head Scripts & Assets',
       status: 'fail',
       maxPoints: 20,
       summary: `Found ${blockingScripts.length} render-blocking external scripts in <head>, delaying First Contentful Paint.`,
       evidence: blockingScripts.slice(0, 5),
       remediation:
         'Add async or defer to third-party scripts or move them to the end of <body>.',
+      fixSnippet: {
+        label: 'Non-Blocking Script Loading',
+        language: 'html',
+        code: `<script defer src="https://cdn.example.com/your-script.js"></script>`,
+      },
     });
   })();
 
@@ -223,7 +258,7 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
     });
   })();
 
-  // 5. Accessible Interactive Controls (16 pts)
+  // 5. Accessible Interactive Controls (14 pts)
   const unlabeledControls: string[] = [];
 
   $('button, a[href]').each((_idx, el) => {
@@ -289,7 +324,7 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
         category: 'performance',
         title: 'Accessible Controls & Form Labels',
         status: 'pass',
-        maxPoints: 16,
+        maxPoints: 14,
         summary: 'All buttons, links, and form fields have accessible labels.',
         evidence: ['0 unlabeled interactive controls detected.'],
         remediation: 'Continue pairing form inputs with explicit <label for="..."> elements.',
@@ -302,7 +337,7 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
         category: 'performance',
         title: 'Accessible Controls & Form Labels',
         status: 'warn',
-        maxPoints: 16,
+        maxPoints: 14,
         summary: `Found ${unlabeledControls.length} interactive control(s) missing accessible labels.`,
         evidence: unlabeledControls,
         remediation: 'Add aria-label to icon-only buttons and <label for="..."> to form inputs.',
@@ -314,7 +349,7 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
       category: 'performance',
       title: 'Accessible Controls & Form Labels',
       status: 'fail',
-      maxPoints: 16,
+      maxPoints: 14,
       summary: `Found ${unlabeledControls.length} unlabeled interactive controls or form inputs.`,
       evidence: unlabeledControls.slice(0, 5),
       remediation:
@@ -322,7 +357,7 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
     });
   })();
 
-  // 6. Semantic Main Landmark & DOM Weight (12 pts)
+  // 6. Semantic Main Landmark & DOM Weight (10 pts)
   const hasMain = $('main, [role="main"]').length > 0;
   const domNodeCount = $('*').length;
   let inlineAssetBytes = 0;
@@ -339,7 +374,7 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
         category: 'performance',
         title: 'Main Landmark & Lightweight DOM',
         status: 'pass',
-        maxPoints: 12,
+        maxPoints: 10,
         summary: `Semantic <main> landmark present with lean DOM (${domNodeCount} nodes, ${Math.round(inlineAssetBytes / 1024)} KB inline code).`,
         evidence: [
           `<main> landmark: present`,
@@ -356,7 +391,7 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
         category: 'performance',
         title: 'Main Landmark & Lightweight DOM',
         status: 'fail',
-        maxPoints: 12,
+        maxPoints: 10,
         summary: `High DOM complexity (${domNodeCount} nodes)${!hasMain ? ' and missing <main> landmark' : ''}.`,
         evidence: [
           `<main> landmark: ${hasMain ? 'present' : 'missing'}`,
@@ -380,7 +415,7 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
       category: 'performance',
       title: 'Main Landmark & Lightweight DOM',
       status: 'warn',
-      maxPoints: 12,
+      maxPoints: 10,
       summary: `Needs improvement: ${reasons.join(', ')}.`,
       evidence: [
         `<main> landmark: ${hasMain ? 'present' : 'missing'}`,
@@ -391,6 +426,79 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
     });
   })();
 
+  // 7. Transport, Mixed Content, Referrer Attribution & SPA Shell (8 pts)
+  const mixedCount = ctx.assets?.mixedContentUrls.length ?? 0;
+  const referrerPolicy = ctx.securityHeaders?.referrerPolicy?.toLowerCase() ?? '';
+  const unsafeReferrer = referrerPolicy === 'no-referrer' || referrerPolicy === 'same-origin';
+  const tooManyRedirects = (ctx.redirectCount ?? 0) > 1;
+  const isHttpTarget = Boolean(ctx.targetUrl && /^http:\/\//i.test(ctx.targetUrl));
+  const isSpaShell = ctx.assets?.isLikelySpaShell ?? false;
+
+  const transportCheck = (() => {
+    if (isHttpTarget || mixedCount > 0) {
+      return createAuditCheck({
+        id: 'performance.transport_and_mixed_content',
+        category: 'performance',
+        title: 'HTTPS, Mixed Content & Attribution Headers',
+        status: 'fail',
+        maxPoints: 8,
+        summary: isHttpTarget
+          ? 'Landing page served over insecure http:// instead of https://.'
+          : `Detected ${mixedCount} insecure http:// asset(s) loaded on an https:// page.`,
+        evidence: [
+          ...(isHttpTarget ? [`Target URL: ${ctx.targetUrl}`] : []),
+          ...(ctx.assets?.mixedContentUrls.slice(0, 3) ?? []),
+        ],
+        remediation: 'Serve the landing page and all scripts/images strictly over HTTPS.',
+      });
+    }
+
+    if (unsafeReferrer || tooManyRedirects || isSpaShell) {
+      const notes: string[] = [];
+      if (unsafeReferrer) {
+        notes.push(`Referrer-Policy="${referrerPolicy}" strips attribution referrers`);
+      }
+      if (tooManyRedirects) {
+        notes.push(`${ctx.redirectCount} redirect hops add latency & risk stripping click IDs`);
+      }
+      if (isSpaShell) {
+        notes.push('Page appears to be a client-rendered JS/SPA shell (#root/#__next with minimal static HTML)');
+      }
+      return createAuditCheck({
+        id: 'performance.transport_and_mixed_content',
+        category: 'performance',
+        title: 'HTTPS, Mixed Content & Attribution Headers',
+        status: 'warn',
+        maxPoints: 8,
+        summary: notes.join('; '),
+        evidence: [
+          ...notes,
+          ...(ctx.assets?.thirdPartyHosts.length
+            ? [`Third-party hosts (${ctx.assets.thirdPartyHosts.length}): ${ctx.assets.thirdPartyHosts.slice(0, 5).join(', ')}`]
+            : []),
+        ],
+        remediation:
+          'Avoid multiple ad redirects, use strict-origin-when-cross-origin Referrer-Policy, and SSR key landing content.',
+      });
+    }
+
+    return createAuditCheck({
+      id: 'performance.transport_and_mixed_content',
+      category: 'performance',
+      title: 'HTTPS, Mixed Content & Attribution Headers',
+      status: 'pass',
+      maxPoints: 8,
+      summary: 'Clean HTTPS transport, zero mixed content, and healthy redirect/attribution posture.',
+      evidence: [
+        ...(ctx.securityHeaders?.hsts ? ['HSTS header enabled'] : ['Static HTML transport check passed']),
+        ...(ctx.assets?.thirdPartyHosts.length
+          ? [`Third-party hosts (${ctx.assets.thirdPartyHosts.length}): ${ctx.assets.thirdPartyHosts.slice(0, 5).join(', ')}`]
+          : []),
+      ],
+      remediation: 'Continue auditing third-party script hosts periodically to keep LCP fast.',
+    });
+  })();
+
   return [
     htmlLangCheck,
     altCheck,
@@ -398,5 +506,6 @@ export function evaluatePerformancePillar($: CheerioAPI): AuditCheck[] {
     clsCheck,
     controlsCheck,
     landmarkDomCheck,
+    transportCheck,
   ];
 }

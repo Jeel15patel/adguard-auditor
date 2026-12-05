@@ -36,6 +36,14 @@ export const AuditRequestSchema = z.discriminatedUnion('mode', [
   HtmlAuditRequestSchema,
 ]);
 
+export const PageSpeedRequestSchema = z.object({
+  url: z
+    .string({ error: 'URL is required.' })
+    .trim()
+    .min(1, 'URL is required.')
+    .max(2048, 'URL must not exceed 2,048 characters.'),
+});
+
 const DetectedPixelSchema = z.object({
   vendor: z.enum([
     'shopify',
@@ -45,6 +53,11 @@ const DetectedPixelSchema = z.object({
     'meta',
     'google_ads',
     'tiktok',
+    'pinterest',
+    'snapchat',
+    'linkedin',
+    'bing',
+    'reddit',
   ]),
   id: z.string(),
   status: z.enum(['valid', 'placeholder', 'malformed', 'legacy']),
@@ -58,6 +71,16 @@ const DetectedPixelSchema = z.object({
   occurrences: z.number().int().nonnegative(),
   jsInitCount: z.number().int().nonnegative(),
   evidence: z.string(),
+  events: z.array(z.string()).optional(),
+  sourceContext: z
+    .enum(['theme', 'shopify_web_pixel', 'gtm', 'third_party_app'])
+    .optional(),
+});
+
+const FixSnippetSchema = z.object({
+  label: z.string(),
+  language: z.enum(['html', 'liquid', 'js', 'json']),
+  code: z.string(),
 });
 
 const AuditCheckSchema = z.object({
@@ -70,6 +93,7 @@ const AuditCheckSchema = z.object({
   summary: z.string(),
   evidence: z.array(z.string()),
   remediation: z.string(),
+  fixSnippet: FixSnippetSchema.optional(),
 });
 
 const CategoryScoreSchema = z.object({
@@ -106,10 +130,26 @@ export const AuditResultSchema = z.object({
     status: z.enum(['ok', 'skipped', 'error']),
     reason: z.string().optional(),
     performanceScore: z.number().optional(),
+    accessibilityScore: z.number().optional(),
+    seoScore: z.number().optional(),
     lcpMs: z.number().optional(),
     cls: z.number().optional(),
     inpMs: z.number().optional(),
     fcpMs: z.number().optional(),
+    ttfbMs: z.number().optional(),
+    tbtMs: z.number().optional(),
+    speedIndexMs: z.number().optional(),
+    totalByteWeight: z.number().optional(),
+    cruxOverall: z.enum(['FAST', 'AVERAGE', 'SLOW']).optional(),
+    opportunities: z
+      .array(
+        z.object({
+          id: z.string(),
+          title: z.string(),
+          savingsMs: z.number().optional(),
+        })
+      )
+      .optional(),
   }),
   metadata: z.object({
     auditedAt: z.string(),
@@ -118,8 +158,47 @@ export const AuditResultSchema = z.object({
     target: z.string(),
     finalUrl: z.string().optional(),
     redirectCount: z.number().int().nonnegative().optional(),
+    redirectChain: z.array(z.string()).optional(),
+    httpStatus: z.number().int().optional(),
     htmlBytes: z.number().int().nonnegative(),
     isShopifyDetected: z.boolean(),
+    isPasswordProtected: z.boolean().optional(),
+    isLikelySpaShell: z.boolean().optional(),
+    liquidTemplatesDetected: z.boolean().optional(),
+    structuredDataTypes: z.array(z.string()).optional(),
+    securityHeaders: z
+      .object({
+        hsts: z.boolean(),
+        referrerPolicy: z.string().optional(),
+        xRobotsTag: z.string().optional(),
+        contentSecurityPolicy: z.boolean().optional(),
+      })
+      .optional(),
+    robotsTxt: z
+      .object({
+        status: z.enum([
+          'allowed',
+          'blocked_adsbot',
+          'blocked_facebook',
+          'blocked_all',
+          'missing',
+          'error',
+        ]),
+        details: z.string().optional(),
+      })
+      .optional(),
+    sitemapDetected: z.boolean().optional(),
+    seoPreview: z
+      .object({
+        title: z.string(),
+        description: z.string(),
+        url: z.string(),
+        ogTitle: z.string().optional(),
+        ogDescription: z.string().optional(),
+        ogImage: z.string().optional(),
+        siteName: z.string().optional(),
+      })
+      .optional(),
     presetId: z.string().optional(),
   }),
 });

@@ -69,9 +69,13 @@ export function formatAuditToMarkdown(result: AuditResult): string {
       `## Live PageSpeed Insights (Mobile)`,
       '',
       `- **Performance Score:** ${result.pageSpeed.performanceScore ?? 'N/A'}/100`,
+      `- **Accessibility Score:** ${result.pageSpeed.accessibilityScore ?? 'N/A'}/100`,
+      `- **SEO Score:** ${result.pageSpeed.seoScore ?? 'N/A'}/100`,
       `- **LCP:** ${result.pageSpeed.lcpMs !== undefined ? `${result.pageSpeed.lcpMs} ms` : 'N/A'}`,
       `- **CLS:** ${result.pageSpeed.cls ?? 'N/A'}`,
       `- **FCP:** ${result.pageSpeed.fcpMs !== undefined ? `${result.pageSpeed.fcpMs} ms` : 'N/A'}`,
+      `- **TTFB:** ${result.pageSpeed.ttfbMs !== undefined ? `${result.pageSpeed.ttfbMs} ms` : 'N/A'}`,
+      `- **TBT:** ${result.pageSpeed.tbtMs !== undefined ? `${result.pageSpeed.tbtMs} ms` : 'N/A'}`,
       `- **INP:** ${result.pageSpeed.inpMs !== undefined ? `${result.pageSpeed.inpMs} ms` : 'N/A'}`
     );
   } else {

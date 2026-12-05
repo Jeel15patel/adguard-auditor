@@ -1,8 +1,13 @@
 import type { CheerioAPI } from 'cheerio';
 
+import {
+  extractShopifySignals,
+  type ShopifyExtractionResult,
+} from '@/lib/auditor/extractors/shopify';
 import type {
   DetectedPixel,
   PixelDetectionMethod,
+  PixelSourceContext,
   PixelValidationStatus,
   PixelVendor,
 } from '@/lib/types/audit';
@@ -15,6 +20,10 @@ function sanitizeSnippet(raw: string): string {
     return normalized;
   }
   return `${normalized.slice(0, MAX_EVIDENCE_LENGTH - 3)}...`;
+}
+
+function isLiquidTemplateToken(value: string): boolean {
+  return value.includes('{{') || value.includes('}}') || value.includes('{%');
 }
 
 interface VendorIdRule {
@@ -47,6 +56,26 @@ const VENDOR_ID_RULES: Record<
     placeholderRegex: /^(?:X+|0+|YOUR_PIXEL.*|TEST.*|DEMO.*)$/i,
     validRegex: /^[A-Z0-9]{15,24}$/i,
   },
+  pinterest: {
+    placeholderRegex: /^(?:0+|1234567890123|YOUR_TAG_ID|TEST.*)$/i,
+    validRegex: /^\d{10,16}$/,
+  },
+  snapchat: {
+    placeholderRegex: /^(?:00000000-0000-0000-0000-000000000000|YOUR_PIXEL.*)$/i,
+    validRegex: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+  },
+  linkedin: {
+    placeholderRegex: /^(?:0+|1234567|YOUR_PARTNER.*)$/i,
+    validRegex: /^\d{5,10}$/,
+  },
+  bing: {
+    placeholderRegex: /^(?:0+|12345678|YOUR_UET.*)$/i,
+    validRegex: /^\d{6,12}$/,
+  },
+  reddit: {
+    placeholderRegex: /^(?:t2_0+|t2_test.*|YOUR_PIXEL.*)$/i,
+    validRegex: /^t2_[a-z0-9]{4,16}$/i,
+  },
 };
 
 function classifyVendorId(
@@ -69,9 +98,11 @@ class PixelAccumulator {
     detectionMethod: PixelDetectionMethod;
     isJsInit: boolean;
     evidence: string;
+    sourceContext?: PixelSourceContext;
+    events?: string[];
   }): void {
     const normalizedId =
-      params.vendor === 'shopify' || params.vendor === 'meta'
+      params.vendor === 'shopify' || params.vendor === 'meta' || params.vendor === 'reddit'
         ? params.id.trim()
         : params.id.trim().toUpperCase();
     const key = `${params.vendor}:${normalizedId}`;
@@ -81,6 +112,11 @@ class PixelAccumulator {
       existing.occurrences += 1;
       if (params.isJsInit) {
         existing.jsInitCount += 1;
+      }
+      if (params.events?.length) {
+        existing.events = Array.from(
+          new Set([...(existing.events ?? []), ...params.events])
+        );
       }
       return;
     }
@@ -93,7 +129,20 @@ class PixelAccumulator {
       occurrences: 1,
       jsInitCount: params.isJsInit ? 1 : 0,
       evidence: sanitizeSnippet(params.evidence),
+      ...(params.events?.length ? { events: Array.from(new Set(params.events)) } : {}),
+      ...(params.sourceContext ? { sourceContext: params.sourceContext } : {}),
     });
+  }
+
+  attachEvents(vendor: PixelVendor, events: string[]) {
+    if (events.length === 0) return;
+    for (const entry of this.entries.values()) {
+      if (entry.vendor === vendor) {
+        entry.events = Array.from(
+          new Set([...(entry.events ?? []), ...events])
+        );
+      }
+    }
   }
 
   values(): DetectedPixel[] {
@@ -103,10 +152,13 @@ class PixelAccumulator {
 
 export interface PixelExtractionResult {
   pixels: DetectedPixel[];
+  shopify: ShopifyExtractionResult;
   isShopifyDetected: boolean;
   hasGtmNoscript: boolean;
   hasMetaNoscript: boolean;
   hasShopifyWebPixel: boolean;
+  hasServerSideGtmHint: boolean;
+  detectedConversionEvents: string[];
 }
 
 const INLINE_GTAG_PATTERNS: ReadonlyArray<{
@@ -130,26 +182,67 @@ const INLINE_GTAG_PATTERNS: ReadonlyArray<{
 ];
 
 /**
- * Extracts and validates tracking pixels, tag containers, and Shopify signals
- * across script tags, inline JS, meta tags, and noscript fallbacks.
+ * Extracts and validates tracking pixels, tag containers, conversion events,
+ * sGTM transport URLs, and Shopify Web Pixels.
  */
-export function extractPixels($: CheerioAPI): PixelExtractionResult {
+export function extractPixels(
+  $: CheerioAPI,
+  rawHtmlOverride?: string
+): PixelExtractionResult {
+  const rawHtml = rawHtmlOverride ?? $.html();
+  const shopify = extractShopifySignals($, rawHtml);
   const acc = new PixelAccumulator();
-  let isShopifyDetected = false;
+
   let hasGtmNoscript = false;
   let hasMetaNoscript = false;
-  let hasShopifyWebPixel = false;
+  let hasServerSideGtmHint = false;
+  const metaEvents: string[] = [];
+  const ga4Events: string[] = [];
+  const tiktokEvents: string[] = [];
+  const pinterestEvents: string[] = [];
+
+  // Record Shopify storefront & sandboxed Web Pixel configs first
+  if (shopify.isShopifyDetected) {
+    acc.add({
+      vendor: 'shopify',
+      id: shopify.shopDomain ?? 'shopify-storefront',
+      status: 'valid',
+      detectionMethod: 'shopify_global',
+      isJsInit: false,
+      sourceContext: shopify.hasShopifyWebPixel ? 'shopify_web_pixel' : 'theme',
+      evidence: shopify.shopDomain
+        ? `Shopify.shop = "${shopify.shopDomain}"`
+        : 'Shopify storefront assets/sections detected',
+    });
+  }
+
+  for (const wp of shopify.webPixels) {
+    if (isLiquidTemplateToken(wp.id) || wp.vendor === 'shopify' || wp.vendor === 'ua') {
+      continue;
+    }
+    acc.add({
+      vendor: wp.vendor,
+      id: wp.id,
+      status: classifyVendorId(wp.vendor, wp.id),
+      detectionMethod: 'shopify_global',
+      isJsInit: true,
+      sourceContext: 'shopify_web_pixel',
+      evidence: wp.evidence,
+    });
+  }
 
   // 1. Inspect external <script src="..."> tags
+  const scriptSrcGtmIds = new Set<string>();
   $('script[src]').each((_idx, el) => {
     const src = $(el).attr('src')?.trim() ?? '';
-    if (!src) return;
+    if (!src || isLiquidTemplateToken(src)) return;
 
-    const gtagMatch = src.match(
-      /googletagmanager\.com\/gtag\/js\?(?:[^"']*&)?id=([A-Za-z0-9_-]+)/i
-    );
+    const gtagMatch = src.match(/\/gtag\/js\?(?:[^"']*&)?id=([A-Za-z0-9_-]+)/i);
     if (gtagMatch?.[1]) {
       const id = gtagMatch[1];
+      if (!/googletagmanager\.com/i.test(src)) {
+        hasServerSideGtmHint = true;
+      }
       if (/^G-/i.test(id)) {
         acc.add({
           vendor: 'ga4',
@@ -157,6 +250,7 @@ export function extractPixels($: CheerioAPI): PixelExtractionResult {
           status: classifyVendorId('ga4', id),
           detectionMethod: 'script_src',
           isJsInit: false,
+          sourceContext: 'theme',
           evidence: `<script src="${src}">`,
         });
       } else if (/^AW-/i.test(id)) {
@@ -166,6 +260,7 @@ export function extractPixels($: CheerioAPI): PixelExtractionResult {
           status: classifyVendorId('google_ads', id),
           detectionMethod: 'script_src',
           isJsInit: false,
+          sourceContext: 'theme',
           evidence: `<script src="${src}">`,
         });
       } else if (/^UA-/i.test(id)) {
@@ -175,35 +270,30 @@ export function extractPixels($: CheerioAPI): PixelExtractionResult {
           status: 'legacy',
           detectionMethod: 'script_src',
           isJsInit: false,
+          sourceContext: 'theme',
           evidence: `<script src="${src}">`,
         });
       }
     }
 
-    const gtmMatch = src.match(
-      /googletagmanager\.com\/gtm\.js\?(?:[^"']*&)?id=([A-Za-z0-9_-]+)/i
-    );
+    const gtmMatch = src.match(/\/gtm\.js\?(?:[^"']*&)?id=([A-Za-z0-9_-]+)/i);
     if (gtmMatch?.[1]) {
+      if (!/googletagmanager\.com/i.test(src)) {
+        hasServerSideGtmHint = true;
+      }
+      scriptSrcGtmIds.add(gtmMatch[1].toUpperCase());
       acc.add({
         vendor: 'gtm',
         id: gtmMatch[1],
         status: classifyVendorId('gtm', gtmMatch[1]),
         detectionMethod: 'script_src',
         isJsInit: true,
+        sourceContext: 'theme',
         evidence: `<script src="${src}">`,
       });
     }
 
-    if (/cdn\.shopify\.com/i.test(src) || /shopifycloud\.com/i.test(src)) {
-      isShopifyDetected = true;
-      if (/web-pixels|trekkie|shopify-perf-kit/i.test(src)) {
-        hasShopifyWebPixel = true;
-      }
-    }
-
-    const ttMatch = src.match(
-      /analytics\.tiktok\.com\/[^"']*[?&]sdkid=([A-Za-z0-9_-]+)/i
-    );
+    const ttMatch = src.match(/analytics\.tiktok\.com\/[^"']*[?&]sdkid=([A-Za-z0-9_-]+)/i);
     if (ttMatch?.[1]) {
       acc.add({
         vendor: 'tiktok',
@@ -211,6 +301,20 @@ export function extractPixels($: CheerioAPI): PixelExtractionResult {
         status: classifyVendorId('tiktok', ttMatch[1]),
         detectionMethod: 'script_src',
         isJsInit: false,
+        sourceContext: 'theme',
+        evidence: `<script src="${src}">`,
+      });
+    }
+
+    const bingMatch = src.match(/bat\.bing\.com\/[^"']*[?&]ti=([0-9]+)/i);
+    if (bingMatch?.[1]) {
+      acc.add({
+        vendor: 'bing',
+        id: bingMatch[1],
+        status: classifyVendorId('bing', bingMatch[1]),
+        detectionMethod: 'script_src',
+        isJsInit: true,
+        sourceContext: 'theme',
         evidence: `<script src="${src}">`,
       });
     }
@@ -221,104 +325,157 @@ export function extractPixels($: CheerioAPI): PixelExtractionResult {
     const code = $(el).html() ?? '';
     if (!code.trim()) return;
 
-    const shopifyShopMatch = code.match(/Shopify\.shop\s*=\s*['"]([^'"]+)['"]/i);
-    if (
-      shopifyShopMatch?.[1] ||
-      /Shopify\.theme|Shopify\.analytics|webPixelsManagerAPI/i.test(code)
-    ) {
-      isShopifyDetected = true;
-      if (/Shopify\.analytics|webPixelsManagerAPI|trekkie/i.test(code)) {
-        hasShopifyWebPixel = true;
-      }
-      acc.add({
-        vendor: 'shopify',
-        id: shopifyShopMatch?.[1] ?? 'shopify-storefront',
-        status: 'valid',
-        detectionMethod: 'shopify_global',
-        isJsInit: false,
-        evidence:
-          shopifyShopMatch?.[0] ?? 'Shopify storefront analytics/global detected',
-      });
+    if (/transport_url\s*:/i.test(code) || /server_container_url\s*:/i.test(code)) {
+      hasServerSideGtmHint = true;
     }
 
     for (const pattern of INLINE_GTAG_PATTERNS) {
       for (const match of code.matchAll(pattern.regex)) {
         const id = match[1];
-        if (!id) continue;
+        if (!id || isLiquidTemplateToken(id)) continue;
         acc.add({
           vendor: pattern.vendor,
           id,
           status: pattern.isLegacy
             ? 'legacy'
-            : classifyVendorId(
-                pattern.vendor as 'ga4' | 'google_ads',
-                id
-              ),
+            : classifyVendorId(pattern.vendor as 'ga4' | 'google_ads', id),
           detectionMethod: 'inline_script',
           isJsInit: true,
+          sourceContext: 'theme',
           evidence: match[0],
         });
       }
     }
 
-    // Match genuine GTM inline bootstrap snippets (not arbitrary strings near dataLayer)
     if (/(?:gtm\.js|gtm\.start)/i.test(code)) {
       for (const match of code.matchAll(
         /(?:gtm\.js\?(?:[^"']*&)?id=|['"](?:dataLayer|[a-zA-Z0-9_$]+)['"]\s*,\s*['"])(GTM-[A-Z0-9_-]{2,15})['"]?/gi
       )) {
         const id = match[1];
-        if (!id) continue;
+        if (!id || isLiquidTemplateToken(id)) continue;
+        const alreadyCountedViaSrc = scriptSrcGtmIds.has(id.toUpperCase());
         acc.add({
           vendor: 'gtm',
           id,
           status: classifyVendorId('gtm', id),
           detectionMethod: 'inline_script',
-          isJsInit: true,
+          isJsInit: !alreadyCountedViaSrc,
+          sourceContext: 'theme',
           evidence: `GTM bootstrap ('${id}')`,
         });
       }
     }
 
-    // Meta Pixel fbq('init', '...') or strictly numeric unquoted fbq('init', 148290341827364)
     for (const match of code.matchAll(
-      /fbq\(\s*['"]init['"]\s*,\s*(?:['"]([A-Za-z0-9_-]+)['"]|(\d+))/gi
+      /fbq\(\s*['"]init['"]\s*,\s*(?:['"]([^'"]+)['"]|(\d+))/gi
     )) {
       const id = match[1] ?? match[2];
-      if (!id) continue;
+      if (!id || isLiquidTemplateToken(id)) continue;
       acc.add({
         vendor: 'meta',
         id,
         status: classifyVendorId('meta', id),
         detectionMethod: 'inline_script',
         isJsInit: true,
+        sourceContext: 'theme',
         evidence: match[0],
       });
     }
 
-    // TikTok ttq.load('...')
     for (const match of code.matchAll(/ttq\.load\(\s*['"]([^'"]+)['"]/gi)) {
       const id = match[1];
-      if (!id) continue;
+      if (!id || isLiquidTemplateToken(id)) continue;
       acc.add({
         vendor: 'tiktok',
         id,
         status: classifyVendorId('tiktok', id),
         detectionMethod: 'inline_script',
         isJsInit: true,
+        sourceContext: 'theme',
         evidence: match[0],
       });
     }
+
+    for (const match of code.matchAll(/pintrk\(\s*['"]load['"]\s*,\s*['"]([^'"]+)['"]/gi)) {
+      const id = match[1];
+      if (!id || isLiquidTemplateToken(id)) continue;
+      acc.add({
+        vendor: 'pinterest',
+        id,
+        status: classifyVendorId('pinterest', id),
+        detectionMethod: 'inline_script',
+        isJsInit: true,
+        sourceContext: 'theme',
+        evidence: match[0],
+      });
+    }
+
+    for (const match of code.matchAll(/snaptr\(\s*['"]init['"]\s*,\s*['"]([^'"]+)['"]/gi)) {
+      const id = match[1];
+      if (!id || isLiquidTemplateToken(id)) continue;
+      acc.add({
+        vendor: 'snapchat',
+        id,
+        status: classifyVendorId('snapchat', id),
+        detectionMethod: 'inline_script',
+        isJsInit: true,
+        sourceContext: 'theme',
+        evidence: match[0],
+      });
+    }
+
+    for (const match of code.matchAll(
+      /_linkedin_partner_id\s*=\s*['"]?(\d+)['"]?/gi
+    )) {
+      const id = match[1];
+      if (!id) continue;
+      acc.add({
+        vendor: 'linkedin',
+        id,
+        status: classifyVendorId('linkedin', id),
+        detectionMethod: 'inline_script',
+        isJsInit: true,
+        sourceContext: 'theme',
+        evidence: match[0],
+      });
+    }
+
+    for (const match of code.matchAll(/rdt\(\s*['"]init['"]\s*,\s*['"]([^'"]+)['"]/gi)) {
+      const id = match[1];
+      if (!id || isLiquidTemplateToken(id)) continue;
+      acc.add({
+        vendor: 'reddit',
+        id,
+        status: classifyVendorId('reddit', id),
+        detectionMethod: 'inline_script',
+        isJsInit: true,
+        sourceContext: 'theme',
+        evidence: match[0],
+      });
+    }
+
+    // Conversion / PageView events
+    for (const match of code.matchAll(/fbq\(\s*['"]track(?:Custom)?['"]\s*,\s*['"]([A-Za-z0-9_]+)['"]/gi)) {
+      if (match[1]) metaEvents.push(match[1]);
+    }
+    for (const match of code.matchAll(/gtag\(\s*['"]event['"]\s*,\s*['"]([A-Za-z0-9_]+)['"]/gi)) {
+      if (match[1]) ga4Events.push(match[1]);
+    }
+    for (const match of code.matchAll(/ttq\.track\(\s*['"]([A-Za-z0-9_]+)['"]/gi)) {
+      if (match[1]) tiktokEvents.push(match[1]);
+    }
+    for (const match of code.matchAll(/pintrk\(\s*['"]track['"]\s*,\s*['"]([A-Za-z0-9_]+)['"]/gi)) {
+      if (match[1]) pinterestEvents.push(match[1]);
+    }
   });
 
-  // 3. Inspect <noscript> fallback blocks (GTM iframe & Meta Pixel img)
+  // 3. Inspect <noscript> fallback blocks
   $('noscript').each((_idx, el) => {
     const html = $(el).html() ?? '';
     if (!html) return;
 
-    const gtmNoscript = html.match(
-      /googletagmanager\.com\/ns\.html\?(?:[^"']*&)?id=([A-Za-z0-9_-]+)/i
-    );
-    if (gtmNoscript?.[1]) {
+    const gtmNoscript = html.match(/\/ns\.html\?(?:[^"']*&)?id=([A-Za-z0-9_-]+)/i);
+    if (gtmNoscript?.[1] && !isLiquidTemplateToken(gtmNoscript[1])) {
       hasGtmNoscript = true;
       acc.add({
         vendor: 'gtm',
@@ -326,14 +483,13 @@ export function extractPixels($: CheerioAPI): PixelExtractionResult {
         status: classifyVendorId('gtm', gtmNoscript[1]),
         detectionMethod: 'noscript',
         isJsInit: false,
+        sourceContext: 'theme',
         evidence: `<noscript> GTM iframe (${gtmNoscript[1]})`,
       });
     }
 
-    const fbNoscript = html.match(
-      /facebook\.com\/tr\?(?:[^"']*&)?id=([A-Za-z0-9_-]+)/i
-    );
-    if (fbNoscript?.[1]) {
+    const fbNoscript = html.match(/facebook\.com\/tr\?(?:[^"']*&)?id=([A-Za-z0-9_-]+)/i);
+    if (fbNoscript?.[1] && !isLiquidTemplateToken(fbNoscript[1])) {
       hasMetaNoscript = true;
       acc.add({
         vendor: 'meta',
@@ -341,38 +497,29 @@ export function extractPixels($: CheerioAPI): PixelExtractionResult {
         status: classifyVendorId('meta', fbNoscript[1]),
         detectionMethod: 'noscript',
         isJsInit: false,
+        sourceContext: 'theme',
         evidence: `<noscript> Meta Pixel img (${fbNoscript[1]})`,
       });
     }
   });
 
-  // 4. Inspect Shopify domain/section signals if not already recorded via inline script
-  if (!isShopifyDetected) {
-    const hasShopifyAssets =
-      $(
-        'link[href*="cdn.shopify.com"], script[src*="cdn.shopify.com"], [id^="shopify-section-"], meta[name="shopify-checkout-api-token" i]'
-      ).length > 0;
-    if (hasShopifyAssets) {
-      isShopifyDetected = true;
-    }
-  }
+  acc.attachEvents('meta', metaEvents);
+  acc.attachEvents('ga4', ga4Events);
+  acc.attachEvents('tiktok', tiktokEvents);
+  acc.attachEvents('pinterest', pinterestEvents);
 
-  if (isShopifyDetected && !acc.values().some((p) => p.vendor === 'shopify')) {
-    acc.add({
-      vendor: 'shopify',
-      id: 'shopify-storefront',
-      status: 'valid',
-      detectionMethod: 'shopify_global',
-      isJsInit: false,
-      evidence: 'Shopify storefront assets/sections detected',
-    });
-  }
+  const detectedConversionEvents = Array.from(
+    new Set([...metaEvents, ...ga4Events, ...tiktokEvents, ...pinterestEvents])
+  );
 
   return {
     pixels: acc.values(),
-    isShopifyDetected,
+    shopify,
+    isShopifyDetected: shopify.isShopifyDetected,
     hasGtmNoscript,
     hasMetaNoscript,
-    hasShopifyWebPixel,
+    hasShopifyWebPixel: shopify.hasShopifyWebPixel,
+    hasServerSideGtmHint,
+    detectedConversionEvents,
   };
 }
