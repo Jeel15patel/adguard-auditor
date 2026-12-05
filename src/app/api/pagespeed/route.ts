@@ -1,6 +1,9 @@
-import { NextResponse } from 'next/server';
+import { connection, NextResponse } from 'next/server';
 
-import { fetchPageSpeedInsights } from '@/lib/integrations/pagespeed';
+import {
+  fetchPageSpeedInsights,
+  isPageSpeedConfigured,
+} from '@/lib/integrations/pagespeed';
 import {
   parseAndValidatePublicUrl,
   SafeFetchError,
@@ -11,8 +14,29 @@ import {
   PageSpeedRequestSchema,
 } from '@/lib/validation/audit-request';
 
+export interface PageSpeedStatusDeps {
+  hasKey?: () => boolean;
+  waitForRequest?: () => Promise<void>;
+}
+
 export interface PageSpeedRouteDeps {
   fetchPageSpeed?: typeof fetchPageSpeedInsights;
+}
+
+export function createPageSpeedStatusHandler(deps: PageSpeedStatusDeps = {}) {
+  const hasKeyFn = deps.hasKey ?? isPageSpeedConfigured;
+  const waitForRequestFn = deps.waitForRequest ?? connection;
+
+  return async function GET(): Promise<NextResponse<{ configured: boolean }>> {
+    await waitForRequestFn();
+    return NextResponse.json(
+      { configured: hasKeyFn() },
+      {
+        status: 200,
+        headers: { 'Cache-Control': 'no-store' },
+      }
+    );
+  };
 }
 
 function jsonError(error: AuditError): NextResponse<PageSpeedApiResponse> {
@@ -68,4 +92,5 @@ export function createPageSpeedPostHandler(deps: PageSpeedRouteDeps = {}) {
   };
 }
 
+export const GET = createPageSpeedStatusHandler();
 export const POST = createPageSpeedPostHandler();

@@ -50,6 +50,13 @@ function toCrux(
 }
 
 /**
+ * Returns whether a non-empty server `PAGESPEED_API_KEY` is configured.
+ */
+export function isPageSpeedConfigured(): boolean {
+  return Boolean(process.env.PAGESPEED_API_KEY?.trim());
+}
+
+/**
  * Queries Google PageSpeed Insights v5 for live Core Web Vitals, CrUX field
  * status, Accessibility/SEO scores, and top optimization opportunities.
  */

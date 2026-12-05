@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createPageSpeedPostHandler } from '@/app/api/pagespeed/route';
+import {
+  createPageSpeedPostHandler,
+  createPageSpeedStatusHandler,
+} from '@/app/api/pagespeed/route';
 import { fetchPageSpeedInsights } from '@/lib/integrations/pagespeed';
 import type { PageSpeedApiResponse } from '@/lib/types/audit';
 
@@ -68,5 +71,31 @@ describe('POST /api/pagespeed and fetchPageSpeedInsights', () => {
       title: 'Reduce unused JavaScript',
       savingsMs: 420,
     });
+  });
+
+  it('reports configured: true with no-store when server key is set', async () => {
+    const GET = createPageSpeedStatusHandler({
+      hasKey: () => true,
+      waitForRequest: async () => {},
+    });
+    const res = await GET();
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    const json = (await res.json()) as { configured: boolean };
+    expect(json).toEqual({ configured: true });
+  });
+
+  it('reports configured: false with no-store when server key is missing', async () => {
+    const GET = createPageSpeedStatusHandler({
+      hasKey: () => false,
+      waitForRequest: async () => {},
+    });
+    const res = await GET();
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    const json = (await res.json()) as { configured: boolean };
+    expect(json).toEqual({ configured: false });
   });
 });

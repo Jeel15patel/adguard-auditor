@@ -16,6 +16,7 @@ interface ScanInputPanelProps {
   onSourceLabelChange: (value: string) => void;
   includePageSpeed: boolean;
   onIncludePageSpeedChange: (checked: boolean) => void;
+  isPageSpeedConfigured?: boolean | null;
   isLoading: boolean;
   validationError: string | null;
   presets: readonly AuditPreset[];
@@ -36,6 +37,7 @@ export function ScanInputPanel({
   onSourceLabelChange,
   includePageSpeed,
   onIncludePageSpeedChange,
+  isPageSpeedConfigured = null,
   isLoading,
   validationError,
   presets,
@@ -199,7 +201,7 @@ export function ScanInputPanel({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <input
               id="psi-toggle"
               type="checkbox"
@@ -211,12 +213,18 @@ export function ScanInputPanel({
               htmlFor="psi-toggle"
               className="text-xs text-[var(--text-secondary)]"
             >
-              Include live Google PageSpeed Insights (requires server{' '}
-              <code className="font-mono-code rounded bg-[var(--bg-code)] px-1 py-0.5 text-[11px]">
-                PAGESPEED_API_KEY
-              </code>
-              ; skips gracefully when unset)
+              Include live Google PageSpeed Insights (Mobile Core Web Vitals)
             </label>
+            {isPageSpeedConfigured === true && (
+              <span className="inline-flex items-center rounded-full bg-[var(--status-pass-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--status-pass-fg)]">
+                Live CWV Ready
+              </span>
+            )}
+            {isPageSpeedConfigured === false && (
+              <span className="inline-flex items-center rounded-full bg-[var(--status-warn-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--status-warn-fg)]">
+                Server Key Unset (Skips Gracefully)
+              </span>
+            )}
           </div>
         </form>
       </div>

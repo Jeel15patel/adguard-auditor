@@ -5,6 +5,12 @@ import { AuditorWorkspace } from '@/components/AuditorWorkspace';
 import { runAudit } from '@/lib/auditor';
 import { AUDIT_PRESETS } from '@/lib/presets';
 
+function getRequestUrl(input: string | URL | Request): string {
+  if (typeof input === 'string') return input;
+  if (input instanceof URL) return input.toString();
+  return input.url;
+}
+
 describe('AuditorWorkspace UI', () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -24,14 +30,24 @@ describe('AuditorWorkspace UI', () => {
       presetId: preset.id,
     });
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ ok: true, data: mockResult }), {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (getRequestUrl(input) === '/api/pagespeed') {
+        return new Response(JSON.stringify({ configured: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, data: mockResult }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
-      })
-    );
+      });
+    });
 
     render(<AuditorWorkspace />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Live CWV Ready/i)).toBeDefined();
+    });
 
     expect(
       screen.getByText(/Inspect tracking pixels, Consent Mode v2/i)
@@ -62,8 +78,19 @@ describe('AuditorWorkspace UI', () => {
     ).toBeDefined();
   });
 
-  it('surfaces inline validation and switches cleanly between Live URL and HTML Snippet tabs', () => {
+  it('surfaces inline validation, unset PSI indicator, and switches cleanly between Live URL and HTML Snippet tabs', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ configured: false }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
     render(<AuditorWorkspace />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Server Key Unset \(Skips Gracefully\)/i)).toBeDefined();
+    });
 
     fireEvent.click(screen.getByRole('button', { name: /^Run Audit$/i }));
     expect(
@@ -91,20 +118,21 @@ describe('AuditorWorkspace UI', () => {
       presetId: AUDIT_PRESETS[1]!.id,
     });
 
-    const fetchMock = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ ok: true, data: risky }), {
+    let auditCallCount = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (getRequestUrl(input) === '/api/pagespeed') {
+        return new Response(JSON.stringify({ configured: true }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
-        })
-      )
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ ok: true, data: healthy }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      );
+        });
+      }
+      auditCallCount += 1;
+      const payload = auditCallCount === 1 ? risky : healthy;
+      return new Response(JSON.stringify({ ok: true, data: payload }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
 
     render(<AuditorWorkspace />);
 
@@ -121,7 +149,7 @@ describe('AuditorWorkspace UI', () => {
     await waitFor(() => {
       expect(screen.getByText(/Grade A · Ad-Ready/i)).toBeDefined();
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(auditCallCount).toBe(2);
 
     fireEvent.click(screen.getByRole('button', { name: /^Compare$/i }));
     fireEvent.click(

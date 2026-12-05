@@ -115,6 +115,7 @@ export function AuditorWorkspace() {
 
   const [isLoading, setIsLoading] = useState(false);
   const [isPsiLoading, setIsPsiLoading] = useState(false);
+  const [psiConfigured, setPsiConfigured] = useState<boolean | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
   const [activeResult, setActiveResult] = useState<AuditResult | null>(null);
@@ -138,7 +139,30 @@ export function AuditorWorkspace() {
   }, [isHydrated, historyVersion]);
 
   useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+
+    Promise.resolve()
+      .then(() =>
+        fetch('/api/pagespeed', {
+          method: 'GET',
+          signal: controller.signal,
+        })
+      )
+      .then(async (res) => {
+        if (!res.ok || cancelled) return;
+        const json = (await res.json()) as { configured?: unknown };
+        if (!cancelled && typeof json.configured === 'boolean') {
+          setPsiConfigured(json.configured);
+        }
+      })
+      .catch(() => {
+        // Optional availability indicator; ignore network/abort errors.
+      });
+
     return () => {
+      cancelled = true;
+      controller.abort();
       abortRef.current?.abort();
       psiAbortRef.current?.abort();
     };
@@ -428,6 +452,7 @@ export function AuditorWorkspace() {
           onSourceLabelChange={setSourceLabel}
           includePageSpeed={includePageSpeed}
           onIncludePageSpeedChange={setIncludePageSpeed}
+          isPageSpeedConfigured={psiConfigured}
           isLoading={isLoading}
           validationError={validationError}
           presets={AUDIT_PRESETS}
