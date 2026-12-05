@@ -382,7 +382,7 @@ export function AuditorWorkspace() {
         {!isLoading && !requestError && activeResult && (
           <div className="space-y-6">
             <ScoreDashboard
-              key={activeResult.id}
+              key={`score-${activeResult.id}`}
               result={activeResult}
               selectedCategory={selectedCategory}
               onSelectCategory={setSelectedCategory}
@@ -392,7 +392,7 @@ export function AuditorWorkspace() {
             />
             <PixelInventoryTable pixels={activeResult.pixels} />
             <PillarFindingsList
-              key={activeResult.id}
+              key={`findings-${activeResult.id}`}
               result={activeResult}
               selectedCategory={selectedCategory}
               onSelectCategory={setSelectedCategory}
